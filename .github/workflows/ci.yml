@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: triomesh-ios-ci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  engine-contract:
+    name: Validate native engine
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Configure native engine
+        run: cmake -S engine -B build/engine -DTRIOMESH_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
+      - name: Build native engine
+        run: cmake --build build/engine --parallel 2
+      - name: Run native engine tests
+        run: ctest --test-dir build/engine --output-on-failure
+      - name: Validate project schema JSON
+        run: python -m json.tool engine/project-format.schema.json > /dev/null
+
+  ios-build-and-test:
+    name: iOS simulator build and tests
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build iOS simulator application
+        run: xcodebuild -project TRIOMESH.xcodeproj -scheme TRIOMESH -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build
+      - name: Run iOS unit tests
+        run: |
+          # Select from structured simulator data instead of parsing the human-readable list.
+          set -o pipefail
+          DEVICE_ID=$(xcrun simctl list devices available --json | python3 -c '
+          import json
+          import sys
+
+          runtimes = json.load(sys.stdin)["devices"]
+          prefix = "com.apple.CoreSimulator.SimRuntime.iOS-"
+          ios = sorted(
+              (key for key in runtimes if key.startswith(prefix)),
+              key=lambda key: tuple(map(int, key[len(prefix):].split("-"))),
+              reverse=True,
+          )
+          for runtime in ios:
+              for device in runtimes[runtime]:
+                  if device.get("isAvailable") and device["name"].startswith("iPhone "):
+                      print(device["udid"])
+                      sys.exit(0)
+          sys.exit("No available iPhone simulator found. Check the runner’s installed iOS runtimes.")
+          ')
+          echo "Using simulator id: $DEVICE_ID"
+          # Capture the full log so failing tests can be surfaced as step
+          # annotations; the raw Actions log view is truncated after the run.
+          set +e
+          xcodebuild -project TRIOMESH.xcodeproj -scheme TRIOMESH -sdk iphonesimulator -configuration Debug -destination "id=$DEVICE_ID" CODE_SIGNING_ALLOWED=NO test 2>&1 | tee /tmp/ios-test.log
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ]; then
+            awk '/Testing failed:/{flag=1} flag{print; if (++count >= 50) exit}' /tmp/ios-test.log | while IFS= read -r line; do
+              echo "::error::${line:0:900}"
+            done
+            grep -E "Test Case .* (failed|crashed)" /tmp/ios-test.log | head -20 | while IFS= read -r line; do
+              echo "::error::${line:0:900}"
+            done
+            exit "$status"
+          fi
