@@ -16,7 +16,7 @@ concurrency:
 jobs:
   engine-contract:
     name: Validate native engine
-    runs-on: ubuntu-latest
+    runs-on: runcloud-standard-4
     steps:
       - uses: actions/checkout@v5
       - name: Configure native engine
