@@ -3,24 +3,34 @@ import UIKit
 import UniformTypeIdentifiers
 
 private enum StudioPalette {
-    static let chromeTop = Color(red: 161.0 / 255.0, green: 161.0 / 255.0, blue: 169.0 / 255.0)
-    static let chromeBottom = Color(red: 136.0 / 255.0, green: 136.0 / 255.0, blue: 144.0 / 255.0)
-    static let divider = Color(red: 148.0 / 255.0, green: 148.0 / 255.0, blue: 156.0 / 255.0)
-    static let panel = Color(red: 24.0 / 255.0, green: 24.0 / 255.0, blue: 26.0 / 255.0)
-    static let input = Color(red: 63.0 / 255.0, green: 64.0 / 255.0, blue: 69.0 / 255.0)
-    static let viewport = Color.black
-    static let accent = Color(red: 139.0 / 255.0, green: 92.0 / 255.0, blue: 246.0 / 255.0)
-    static let hover = Color(red: 195.0 / 255.0, green: 159.0 / 255.0, blue: 255.0 / 255.0)
-    static let pressed = Color(red: 114.0 / 255.0, green: 89.0 / 255.0, blue: 193.0 / 255.0)
-    static let textPrimary = Color.white
-    static let textBody = Color(red: 210.0 / 255.0, green: 211.0 / 255.0, blue: 216.0 / 255.0)
-    static let textSecondary = Color(red: 160.0 / 255.0, green: 160.0 / 255.0, blue: 162.0 / 255.0)
-    static let disabled = Color(red: 119.0 / 255.0, green: 119.0 / 255.0, blue: 121.0 / 255.0)
-    static let success = Color(red: 75.0 / 255.0, green: 155.0 / 255.0, blue: 105.0 / 255.0)
-    static let warning = Color(red: 214.0 / 255.0, green: 162.0 / 255.0, blue: 76.0 / 255.0)
-    static let error = Color(red: 204.0 / 255.0, green: 75.0 / 255.0, blue: 75.0 / 255.0)
+    // Graphite Studio — TRIOMESH's professional, restrained modeling UI.
+    static let chromeTop = Color(hex: 0x191B1F)
+    static let chromeBottom = Color(hex: 0x22262B)
+    static let divider = Color(hex: 0x30353B)
+    static let panel = Color(hex: 0x191B1F)
+    static let input = Color(hex: 0x22262B)
+    static let viewport = Color(hex: 0x111214)
+    static let accent = Color(hex: 0x4C8DFF)
+    static let hover = Color(hex: 0x70A5FF)
+    static let pressed = Color(hex: 0x3269C7)
+    static let textPrimary = Color(hex: 0xF4F5F7)
+    static let textBody = Color(hex: 0xDDE1E5)
+    static let textSecondary = Color(hex: 0xA6ADB7)
+    static let disabled = Color(hex: 0x656B73)
+    static let success = Color(hex: 0x45B881)
+    static let warning = Color(hex: 0xE6AA45)
+    static let error = Color(hex: 0xE35D6A)
 }
 
+private extension Color {
+    init(hex: UInt32) {
+        self.init(
+            red: Double((hex >> 16) & 0xFF) / 255.0,
+            green: Double((hex >> 8) & 0xFF) / 255.0,
+            blue: Double(hex & 0xFF) / 255.0
+        )
+    }
+}
 private extension UTType {
     static let triomeshProject = UTType(exportedAs: "com.triomesh.project", conformingTo: .json)
 }
