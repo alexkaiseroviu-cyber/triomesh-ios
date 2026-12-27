@@ -316,10 +316,37 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
             }
         }
     }
+
+    /// First-pass raycast: approximate primitives as unit spheres centered on their model translation.
+    /// Returns the UUID of the closest intersecting object, or nil.
+    func pick(rayOrigin: SIMD3<Float>, rayDirection: SIMD3<Float>, objects: [RenderObjectState]) -> UUID? {
+        var closest: (id: UUID, t: Float)?
+        let dir = simd_normalize(rayDirection)
+        for object in objects {
+            let center = SIMD3<Float>(object.modelMatrix.columns.3.x, object.modelMatrix.columns.3.y, object.modelMatrix.columns.3.z)
+            // Approximate radius from scale (default ~1.0 for primitives)
+            let scale = simd_length(SIMD3<Float>(object.modelMatrix.columns.0.x, object.modelMatrix.columns.0.y, object.modelMatrix.columns.0.z))
+            let radius = max(scale * 0.7, 0.3)
+
+            let oc = rayOrigin - center
+            let a = simd_dot(dir, dir)
+            let b = 2.0 * simd_dot(oc, dir)
+            let c = simd_dot(oc, oc) - radius * radius
+            let disc = b * b - 4 * a * c
+            if disc >= 0 {
+                let t = (-b - sqrt(disc)) / (2 * a)
+                if t > 0.01, closest == nil || t < closest!.t {
+                    closest = (object.id, t)
+                }
+            }
+        }
+        return closest?.id
+    }
 }
 
 final class ViewportCoordinator: NSObject {
     var renderer: ViewportRenderer?
+    weak var workspace: WorkspaceScene?
 
     @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
         guard let renderer, let view = gesture.view else { return }
@@ -341,6 +368,39 @@ final class ViewportCoordinator: NSObject {
         renderer.camera.reset()
         view.setNeedsDisplay()
     }
+
+    @objc func handleSingleTap(_ gesture: UITapGestureRecognizer) {
+        guard let renderer, let view = gesture.view, let workspace else { return }
+        let location = gesture.location(in: view)
+        let size = view.bounds.size
+        guard size.width > 0, size.height > 0 else { return }
+
+        // Normalized device coordinates
+        let ndcX = Float((location.x / size.width) * 2.0 - 1.0)
+        let ndcY = Float(1.0 - (location.y / size.height) * 2.0)
+
+        let cameraState = renderer.camera.state()
+        let aspect = Float(size.width / size.height)
+        let fov = Float(42.0 * Double.pi / 180.0)
+        let tanHalfFov = tan(fov * 0.5)
+
+        // Ray in view space then transform to world
+        let rayView = SIMD3<Float>(ndcX * aspect * tanHalfFov, ndcY * tanHalfFov, -1.0)
+        let invView = simd_inverse(cameraState.viewMatrix)
+        let rayDirWorld = simd_normalize(SIMD3<Float>(
+            invView.columns.0.x * rayView.x + invView.columns.1.x * rayView.y + invView.columns.2.x * rayView.z,
+            invView.columns.0.y * rayView.x + invView.columns.1.y * rayView.y + invView.columns.2.y * rayView.z,
+            invView.columns.0.z * rayView.x + invView.columns.1.z * rayView.y + invView.columns.2.z * rayView.z
+        ))
+        let rayOrigin = cameraState.eye
+
+        if let picked = renderer.pick(rayOrigin: rayOrigin, rayDirection: rayDirWorld, objects: workspace.renderObjects) {
+            workspace.selectedID = picked
+        } else {
+            workspace.selectedID = nil
+        }
+        view.setNeedsDisplay()
+    }
 }
 
 /// SwiftUI bridge hosting the MetalKit viewport.
@@ -348,7 +408,9 @@ struct MetalViewportView: UIViewRepresentable {
     @ObservedObject var workspace: WorkspaceScene
 
     func makeCoordinator() -> ViewportCoordinator {
-        ViewportCoordinator()
+        let coordinator = ViewportCoordinator()
+        coordinator.workspace = workspace
+        return coordinator
     }
 
     func makeUIView(context: Context) -> MTKView {
@@ -380,6 +442,11 @@ struct MetalViewportView: UIViewRepresentable {
         doubleTap.numberOfTapsRequired = 2
         view.addGestureRecognizer(doubleTap)
 
+        let singleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(ViewportCoordinator.handleSingleTap(_:)))
+        singleTap.numberOfTapsRequired = 1
+        singleTap.require(toFail: doubleTap)
+        view.addGestureRecognizer(singleTap)
+
         renderer.updateScene(workspace.renderObjects, selectedID: workspace.selectedID)
         view.setNeedsDisplay()
         return view
@@ -387,6 +454,7 @@ struct MetalViewportView: UIViewRepresentable {
 
     func updateUIView(_ view: MTKView, context: Context) {
         guard let renderer = context.coordinator.renderer else { return }
+        context.coordinator.workspace = workspace
         renderer.updateScene(workspace.renderObjects, selectedID: workspace.selectedID)
         view.setNeedsDisplay()
     }
