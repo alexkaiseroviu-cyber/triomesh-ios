@@ -79,6 +79,60 @@ enum PrimitiveKind: String, CaseIterable, Codable, Identifiable {
     }
 }
 
+struct ObjectMaterial: Codable, Equatable {
+    var red: Float
+    var green: Float
+    var blue: Float
+    var roughness: Float
+    var metallic: Float
+
+    static let titanium = ObjectMaterial(red: 210.0 / 255.0, green: 211.0 / 255.0, blue: 216.0 / 255.0, roughness: 0.45, metallic: 0)
+
+    var isValid: Bool {
+        [red, green, blue, roughness, metallic].allSatisfy { $0.isFinite && (0...1).contains($0) }
+    }
+
+    var color: SIMD4<Float> { SIMD4(red, green, blue, 1) }
+    var surface: SIMD4<Float> { SIMD4(roughness, metallic, 0, 0) }
+}
+
+struct StoredMesh: Codable, Equatable {
+    var xyzn: [Float]
+    var indices: [UInt32]
+
+    var isValid: Bool {
+        xyzn.count >= 18 && xyzn.count.isMultiple(of: 6) && xyzn.count <= 1_800_000
+            && xyzn.allSatisfy(\.isFinite)
+            && indices.count >= 3 && indices.count.isMultiple(of: 3) && indices.count <= 240_000
+            && indices.allSatisfy { Int($0) * 6 < xyzn.count }
+    }
+
+    init(_ mesh: EngineMeshData) {
+        var packed: [Float] = []
+        packed.reserveCapacity(mesh.vertices.count * 6)
+        for vertex in mesh.vertices {
+            packed.append(contentsOf: [vertex.x, vertex.y, vertex.z, vertex.nx, vertex.ny, vertex.nz])
+        }
+        xyzn = packed
+        indices = mesh.indices
+    }
+
+    func engineMesh() -> EngineMeshData? {
+        guard isValid else { return nil }
+        var vertices: [triomesh_vertex] = []
+        vertices.reserveCapacity(xyzn.count / 6)
+        var offset = 0
+        while offset + 5 < xyzn.count {
+            vertices.append(triomesh_vertex(
+                x: xyzn[offset], y: xyzn[offset + 1], z: xyzn[offset + 2],
+                nx: xyzn[offset + 3], ny: xyzn[offset + 4], nz: xyzn[offset + 5]
+            ))
+            offset += 6
+        }
+        return EngineMeshData(vertices: vertices, indices: indices)
+    }
+}
+
 struct SceneObject: Identifiable, Codable, Equatable {
     var id: UUID
     var name: String
@@ -86,6 +140,8 @@ struct SceneObject: Identifiable, Codable, Equatable {
     var position: Vector3Value
     var rotation: Vector3Value
     var scale: Vector3Value
+    var material: ObjectMaterial
+    var mesh: StoredMesh?
 
     init(
         id: UUID = UUID(),
@@ -93,7 +149,9 @@ struct SceneObject: Identifiable, Codable, Equatable {
         kind: PrimitiveKind,
         position: Vector3Value = .zero,
         rotation: Vector3Value = .zero,
-        scale: Vector3Value = .one
+        scale: Vector3Value = .one,
+        material: ObjectMaterial = .titanium,
+        mesh: StoredMesh? = nil
     ) {
         self.id = id
         self.name = name
@@ -101,6 +159,36 @@ struct SceneObject: Identifiable, Codable, Equatable {
         self.position = position
         self.rotation = rotation
         self.scale = scale
+        self.material = material
+        self.mesh = mesh
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, kind, position, rotation, scale, material, mesh
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        kind = try container.decode(PrimitiveKind.self, forKey: .kind)
+        position = try container.decode(Vector3Value.self, forKey: .position)
+        rotation = try container.decode(Vector3Value.self, forKey: .rotation)
+        scale = try container.decode(Vector3Value.self, forKey: .scale)
+        material = try container.decodeIfPresent(ObjectMaterial.self, forKey: .material) ?? .titanium
+        mesh = try container.decodeIfPresent(StoredMesh.self, forKey: .mesh)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(position, forKey: .position)
+        try container.encode(rotation, forKey: .rotation)
+        try container.encode(scale, forKey: .scale)
+        try container.encode(material, forKey: .material)
+        try container.encodeIfPresent(mesh, forKey: .mesh)
     }
 }
 
@@ -140,6 +228,50 @@ enum LightingPreset: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum ViewportBackground: String, Codable, CaseIterable, Identifiable {
+    case ink
+    case graphite
+    case paper
+
+    var id: String { rawValue }
+
+    var title: String { rawValue.uppercased() }
+
+    var clear: SIMD3<Float> {
+        switch self {
+        case .ink: SIMD3(0, 0, 0)
+        case .graphite: SIMD3(0.11, 0.11, 0.12)
+        case .paper: SIMD3(0.945, 0.925, 0.88)
+        }
+    }
+
+    var gridColor: SIMD4<Float> {
+        switch self {
+        case .ink: ViewportPalette.floor
+        case .graphite: SIMD4(0.35, 0.36, 0.38, 1)
+        case .paper: SIMD4(0.22, 0.24, 0.27, 1)
+        }
+    }
+}
+
+enum SelectionTarget: String, CaseIterable, Identifiable {
+    case object
+    case face
+
+    var id: String { rawValue }
+    var title: String { rawValue.uppercased() }
+}
+
+enum MaterialChannel: String, CaseIterable, Identifiable {
+    case red = "R"
+    case green = "G"
+    case blue = "B"
+    case roughness = "ROUGH"
+    case metallic = "METAL"
+
+    var id: String { rawValue }
+}
+
 struct ViewportSettings: Codable, Equatable {
     static let opacityRange: ClosedRange<Float> = 0.08...1
     static let ambientRange: ClosedRange<Float> = 0...1
@@ -150,13 +282,17 @@ struct ViewportSettings: Codable, Equatable {
     var keyIntensity: Float
     var preset: LightingPreset?
     var wireframe: Bool
+    var background: ViewportBackground
+    var snapEnabled: Bool
 
     static let studio = ViewportSettings(
         gridOpacity: 0.55,
         ambient: LightingPreset.studio.ambient,
         keyIntensity: LightingPreset.studio.key,
         preset: .studio,
-        wireframe: false
+        wireframe: false,
+        background: .ink,
+        snapEnabled: false
     )
 
     var isValid: Bool {
@@ -177,6 +313,42 @@ struct ViewportSettings: Codable, Equatable {
         preset = LightingPreset.allCases.first {
             abs($0.ambient - ambient) < 0.0001 && abs($0.key - keyIntensity) < 0.0001
         }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case gridOpacity, ambient, keyIntensity, preset, wireframe, background, snapEnabled
+    }
+
+    init(gridOpacity: Float, ambient: Float, keyIntensity: Float, preset: LightingPreset?, wireframe: Bool, background: ViewportBackground, snapEnabled: Bool) {
+        self.gridOpacity = gridOpacity
+        self.ambient = ambient
+        self.keyIntensity = keyIntensity
+        self.preset = preset
+        self.wireframe = wireframe
+        self.background = background
+        self.snapEnabled = snapEnabled
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        gridOpacity = try container.decode(Float.self, forKey: .gridOpacity)
+        ambient = try container.decode(Float.self, forKey: .ambient)
+        keyIntensity = try container.decode(Float.self, forKey: .keyIntensity)
+        preset = try container.decodeIfPresent(LightingPreset.self, forKey: .preset) ?? nil
+        wireframe = try container.decode(Bool.self, forKey: .wireframe)
+        background = try container.decodeIfPresent(ViewportBackground.self, forKey: .background) ?? .ink
+        snapEnabled = try container.decodeIfPresent(Bool.self, forKey: .snapEnabled) ?? false
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(gridOpacity, forKey: .gridOpacity)
+        try container.encode(ambient, forKey: .ambient)
+        try container.encode(keyIntensity, forKey: .keyIntensity)
+        try container.encodeIfPresent(preset, forKey: .preset)
+        try container.encode(wireframe, forKey: .wireframe)
+        try container.encode(background, forKey: .background)
+        try container.encode(snapEnabled, forKey: .snapEnabled)
     }
 }
 
@@ -262,7 +434,9 @@ struct TriomeshProject: Codable {
                   object.rotation.isFinite,
                   object.scale.isFinite,
                   object.scale.x > 0, object.scale.y > 0, object.scale.z > 0,
-                  object.scale.x <= 100, object.scale.y <= 100, object.scale.z <= 100 else {
+                  object.scale.x <= 100, object.scale.y <= 100, object.scale.z <= 100,
+                  object.material.isValid,
+                  object.mesh?.isValid ?? true else {
                 throw ProjectError.invalidScene
             }
         }
@@ -356,6 +530,8 @@ final class WorkspaceScene: ObservableObject {
     @Published private(set) var cameraRevision = 0
     @Published private(set) var isEngineReady = false
     @Published private(set) var viewport = ViewportSettings.studio
+    @Published private(set) var selectionTarget: SelectionTarget = .object
+    @Published private(set) var selectedTriangles: [Int] = []
 
     private let engine = TriomeshEngine()
     private var engineObjectIDs: [UUID: UInt64] = [:]
@@ -370,6 +546,7 @@ final class WorkspaceScene: ObservableObject {
         let objects: [SceneObject]
         let selectedID: UUID?
         let viewport: ViewportSettings
+        let selectedTriangles: [Int]
     }
 
     private var autosaveURL: URL {
@@ -407,6 +584,21 @@ final class WorkspaceScene: ObservableObject {
         return mesh
     }
 
+    private func meshData(for object: SceneObject) -> EngineMeshData? {
+        if let stored = object.mesh {
+            return stored.engineMesh()
+        }
+        return engineMesh(for: object.kind)
+    }
+
+    private func modelMatrix(for object: SceneObject) -> simd_float4x4 {
+        StudioMath.modelMatrix(
+            position: SIMD3(object.position.x, object.position.y, object.position.z),
+            rotationDegrees: SIMD3(object.rotation.x, object.rotation.y, object.rotation.z),
+            scale: SIMD3(object.scale.x, object.scale.y, object.scale.z)
+        )
+    }
+
     private func syncEngineMirror() {
         guard let engine else { return }
         for (id, engineID) in engineObjectIDs where !objects.contains(where: { $0.id == id }) {
@@ -429,17 +621,25 @@ final class WorkspaceScene: ObservableObject {
         var items: [RenderObjectState] = []
         items.reserveCapacity(objects.count)
         for object in objects {
-            guard let mesh = engineMesh(for: object.kind) else { continue }
+            guard let mesh = meshData(for: object) else { continue }
+            let highlight: [UInt32]
+            if object.id == selectedID {
+                highlight = selectedTriangles.flatMap { triangle -> [UInt32] in
+                    let start = triangle * 3
+                    guard start >= 0, start + 2 < mesh.indices.count else { return [] }
+                    return [mesh.indices[start], mesh.indices[start + 1], mesh.indices[start + 2]]
+                }
+            } else {
+                highlight = []
+            }
             items.append(RenderObjectState(
                 id: object.id,
-                modelMatrix: StudioMath.modelMatrix(
-                    position: SIMD3(object.position.x, object.position.y, object.position.z),
-                    rotationDegrees: SIMD3(object.rotation.x, object.rotation.y, object.rotation.z),
-                    scale: SIMD3(object.scale.x, object.scale.y, object.scale.z)
-                ),
+                modelMatrix: modelMatrix(for: object),
                 kind: object.kind,
-                color: SIMD4<Float>(210.0 / 255.0, 211.0 / 255.0, 216.0 / 255.0, 1),
-                mesh: mesh
+                color: object.material.color,
+                surface: object.material.surface,
+                mesh: mesh,
+                highlightIndices: highlight
             ))
         }
         renderObjects = items
@@ -447,7 +647,7 @@ final class WorkspaceScene: ObservableObject {
 
     private func registerUndoSnapshot() {
         guard !isContinuousEdit else { return }
-        undoStack.append(WorkspaceSnapshot(objects: objects, selectedID: selectedID, viewport: viewport))
+        undoStack.append(WorkspaceSnapshot(objects: objects, selectedID: selectedID, viewport: viewport, selectedTriangles: selectedTriangles))
         if undoStack.count > 100 {
             undoStack.removeFirst(undoStack.count - 100)
         }
@@ -477,6 +677,7 @@ final class WorkspaceScene: ObservableObject {
         } ?? objects.last?.id
         nextObjectID = objects.count + 1
         viewport = project.metadata.viewport ?? .studio
+        selectedTriangles = []
         resetEngineMirror()
         refreshScene()
     }
@@ -522,6 +723,7 @@ final class WorkspaceScene: ObservableObject {
     }
 
     func select(_ id: UUID) {
+        selectedTriangles = []
         applyViewportSelection(id)
     }
 
@@ -544,18 +746,35 @@ final class WorkspaceScene: ObservableObject {
             return selectedID
         }
         let ray = ViewportRay(origin: rayOrigin, direction: rayDirection / directionLength)
+        if selectionTarget == .face {
+            var closest: (id: UUID, triangles: [Int], distance: Float)?
+            for object in objects {
+                guard let mesh = meshData(for: object),
+                      let hit = MeshEditing.closestTriangle(mesh: mesh, model: modelMatrix(for: object), ray: ray) else {
+                    continue
+                }
+                if closest == nil || hit.distance < closest!.distance {
+                    closest = (object.id, MeshEditing.faceGroup(mesh: mesh, triangle: hit.triangle), hit.distance)
+                }
+            }
+            if let closest {
+                applyViewportSelection(closest.id)
+                selectedTriangles = closest.triangles
+                return closest.id
+            }
+            applyViewportSelection(nil)
+            selectedTriangles = []
+            return nil
+        }
         let candidates = objects.map { object in
             PickCandidate(
                 id: object.id,
                 kind: object.kind,
-                modelMatrix: StudioMath.modelMatrix(
-                    position: SIMD3(object.position.x, object.position.y, object.position.z),
-                    rotationDegrees: SIMD3(object.rotation.x, object.rotation.y, object.rotation.z),
-                    scale: SIMD3(object.scale.x, object.scale.y, object.scale.z)
-                )
+                modelMatrix: modelMatrix(for: object)
             )
         }
         let hit = ViewportPicking.closestObject(ray: ray, objects: candidates)
+        selectedTriangles = []
         applyViewportSelection(hit)
         return hit
     }
@@ -591,6 +810,7 @@ final class WorkspaceScene: ObservableObject {
         registerUndoSnapshot()
         objects.removeAll { $0.id == id }
         selectedID = objects.last?.id
+        selectedTriangles = []
         refreshScene()
     }
 
@@ -641,6 +861,140 @@ final class WorkspaceScene: ObservableObject {
         scheduleAutosave()
     }
 
+    func setBackground(_ background: ViewportBackground) {
+        guard viewport.background != background else { return }
+        registerUndoSnapshot()
+        viewport.background = background
+        scheduleAutosave()
+    }
+
+    func setSnap(_ enabled: Bool) {
+        guard viewport.snapEnabled != enabled else { return }
+        registerUndoSnapshot()
+        viewport.snapEnabled = enabled
+        scheduleAutosave()
+    }
+
+    func setSelectionTarget(_ target: SelectionTarget) {
+        selectionTarget = target
+        if target == .object {
+            selectedTriangles = []
+            refreshScene()
+        }
+    }
+
+    func frameSelection() {
+        guard let object = selectedObject else { return }
+        var radius: Float = 1
+        if let mesh = meshData(for: object) {
+            var extent: Float = 0.001
+            for vertex in mesh.vertices {
+                extent = max(extent, abs(vertex.x), abs(vertex.y), abs(vertex.z))
+            }
+            radius = extent * max(object.scale.x, object.scale.y, object.scale.z)
+        }
+        camera.frame(center: SIMD3(object.position.x, object.position.y, object.position.z), radius: max(radius, 0.2))
+        cameraRevision += 1
+    }
+
+    func setMaterial(_ channel: MaterialChannel, value: Float) {
+        guard value.isFinite, let index = objects.firstIndex(where: { $0.id == selectedID }) else { return }
+        let clamped = min(max(value, 0), 1)
+        switch channel {
+        case .red: objects[index].material.red = clamped
+        case .green: objects[index].material.green = clamped
+        case .blue: objects[index].material.blue = clamped
+        case .roughness: objects[index].material.roughness = clamped
+        case .metallic: objects[index].material.metallic = clamped
+        }
+        if let renderIndex = renderObjects.firstIndex(where: { $0.id == objects[index].id }) {
+            renderObjects[renderIndex].color = objects[index].material.color
+            renderObjects[renderIndex].surface = objects[index].material.surface
+        }
+    }
+
+    func materialValue(_ channel: MaterialChannel) -> Float {
+        guard let material = selectedObject?.material else { return 0 }
+        switch channel {
+        case .red: material.red
+        case .green: material.green
+        case .blue: material.blue
+        case .roughness: material.roughness
+        case .metallic: material.metallic
+        }
+    }
+
+    func extrudeSelection() {
+        editSelectedFace { mesh, triangles in
+            MeshEditing.extrude(mesh, triangles: triangles, distance: 0.3)
+        }
+    }
+
+    func insetSelection() {
+        editSelectedFace { mesh, triangles in
+            MeshEditing.inset(mesh, triangles: triangles, amount: 0.3)
+        }
+    }
+
+    func bevelSelection() {
+        editSelectedFace { mesh, triangles in
+            MeshEditing.bevel(mesh, triangles: triangles, amount: 0.2)
+        }
+    }
+
+    func subdivideSelection() {
+        guard let index = objects.firstIndex(where: { $0.id == selectedID }),
+              let mesh = meshData(for: objects[index]),
+              let subdivided = MeshEditing.subdivide(mesh) else { return }
+        registerUndoSnapshot()
+        objects[index].mesh = StoredMesh(subdivided)
+        selectedTriangles = []
+        refreshScene()
+    }
+
+    func objectDocument() -> String? {
+        var items: [(name: String, mesh: EngineMeshData, model: simd_float4x4)] = []
+        for object in objects {
+            guard let mesh = meshData(for: object) else { continue }
+            items.append((object.name, mesh, modelMatrix(for: object)))
+        }
+        guard !items.isEmpty else { return nil }
+        return MeshEditing.objDocument(items)
+    }
+
+    func materialDocument() -> String {
+        MeshEditing.materialCSV(objects)
+    }
+
+    func importOBJ(_ text: String) throws {
+        guard let mesh = MeshEditing.parseOBJ(text), StoredMesh(mesh).isValid else {
+            throw ProjectError.invalidScene
+        }
+        registerUndoSnapshot()
+        let object = SceneObject(
+            name: "Imported \(nextObjectID)",
+            kind: .box,
+            material: .titanium,
+            mesh: StoredMesh(mesh)
+        )
+        objects.append(object)
+        selectedID = object.id
+        selectedTriangles = []
+        nextObjectID += 1
+        refreshScene()
+    }
+
+    private func editSelectedFace(_ operation: (EngineMeshData, [Int]) -> MeshEditResult?) {
+        guard !selectedTriangles.isEmpty,
+              let index = objects.firstIndex(where: { $0.id == selectedID }),
+              let mesh = meshData(for: objects[index]),
+              let edited = operation(mesh, selectedTriangles) else { return }
+        registerUndoSnapshot()
+        objects[index].mesh = StoredMesh(edited.mesh)
+        selectedTriangles = edited.faceTriangles
+        refreshScene()
+    }
+
     func beginContinuousEdit() {
         guard !isContinuousEdit else { return }
         registerUndoSnapshot()
@@ -655,14 +1009,25 @@ final class WorkspaceScene: ObservableObject {
     func setTransform(id: UUID, channel: TransformChannel, axis: Int, value: Float) {
         guard value.isFinite,
               let index = objects.firstIndex(where: { $0.id == id }) else { return }
+        var snapped = value
+        if viewport.snapEnabled {
+            switch channel {
+            case .position:
+                snapped = (value / 0.5).rounded() * 0.5
+            case .rotation:
+                snapped = (value / 15).rounded() * 15
+            case .scale:
+                snapped = (value / 0.1).rounded() * 0.1
+            }
+        }
 
         switch channel {
         case .position:
-            objects[index].position.set(value, at: axis)
+            objects[index].position.set(snapped, at: axis)
         case .rotation:
-            objects[index].rotation.set(value, at: axis)
+            objects[index].rotation.set(snapped, at: axis)
         case .scale:
-            objects[index].scale.set(max(0.1, min(value, 5)), at: axis)
+            objects[index].scale.set(max(0.1, min(snapped, 5)), at: axis)
         }
 
         let updated = objects[index]
@@ -677,13 +1042,13 @@ final class WorkspaceScene: ObservableObject {
 
     func undo() {
         guard let snapshot = undoStack.popLast() else { return }
-        redoStack.append(WorkspaceSnapshot(objects: objects, selectedID: selectedID, viewport: viewport))
+        redoStack.append(WorkspaceSnapshot(objects: objects, selectedID: selectedID, viewport: viewport, selectedTriangles: selectedTriangles))
         restore(snapshot)
     }
 
     func redo() {
         guard let snapshot = redoStack.popLast() else { return }
-        undoStack.append(WorkspaceSnapshot(objects: objects, selectedID: selectedID, viewport: viewport))
+        undoStack.append(WorkspaceSnapshot(objects: objects, selectedID: selectedID, viewport: viewport, selectedTriangles: selectedTriangles))
         restore(snapshot)
     }
 
@@ -691,6 +1056,7 @@ final class WorkspaceScene: ObservableObject {
         objects = snapshot.objects
         selectedID = snapshot.selectedID
         viewport = snapshot.viewport
+        selectedTriangles = snapshot.selectedTriangles
         nextObjectID = objects.count + 1
         resetEngineMirror()
         refreshScene()
@@ -753,8 +1119,10 @@ struct ContentView: View {
     @StateObject private var workspace = WorkspaceScene()
     @State private var inspectorPresented = false
     @State private var isImporting = false
+    @State private var isImportingOBJ = false
     @State private var isExporting = false
     @State private var exportDocument = TriomeshProjectDocument(project: .empty)
+    @State private var shareItem: ShareItem?
     @State private var showingAlert = false
     @State private var alertTitle = "TRIOMESH"
     @State private var alertMessage = ""
@@ -811,6 +1179,16 @@ struct ContentView: View {
             case .failure(let error):
                 presentAlert("Export failed", error.localizedDescription)
             }
+        }
+        .fileImporter(
+            isPresented: $isImportingOBJ,
+            allowedContentTypes: [UTType(filenameExtension: "obj") ?? .plainText],
+            allowsMultipleSelection: false
+        ) { result in
+            importOBJResult(result)
+        }
+        .sheet(item: $shareItem) { item in
+            ActivityView(items: item.items)
         }
         .alert(alertTitle, isPresented: $showingAlert) {
             Button("OK", role: .cancel) {}
@@ -874,6 +1252,27 @@ struct ContentView: View {
                 } label: {
                     Label("Reset View", systemImage: "viewfinder")
                 }
+                Button {
+                    workspace.frameSelection()
+                } label: {
+                    Label("Frame Selection", systemImage: "scope")
+                }
+                Divider()
+                Button {
+                    isImportingOBJ = true
+                } label: {
+                    Label("Import OBJ…", systemImage: "square.and.arrow.down")
+                }
+                Button {
+                    shareText(workspace.objectDocument(), filename: "TRIOMESH.obj", empty: "Add an object before exporting OBJ.")
+                } label: {
+                    Label("Export OBJ…", systemImage: "cube")
+                }
+                Button {
+                    shareText(workspace.materialDocument(), filename: "TRIOMESH-materials.csv", empty: "There are no materials to export.")
+                } label: {
+                    Label("Export Materials CSV…", systemImage: "tablecells")
+                }
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 16, weight: .semibold))
@@ -921,6 +1320,7 @@ struct ContentView: View {
             .frame(minHeight: 168)
 
             viewportControls
+            modelingRow
             toolbar
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1012,12 +1412,78 @@ struct ContentView: View {
                     }
                 }
             )
+            )
             .tint(StudioPalette.accent)
             Text(text)
                 .font(.system(size: 9, weight: .medium, design: .monospaced))
                 .foregroundStyle(.white)
                 .frame(width: 32, alignment: .trailing)
                 .monospacedDigit()
+        }
+    }
+
+    private var modelingRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                ForEach(SelectionTarget.allCases) { target in
+                    Button {
+                        workspace.setSelectionTarget(target)
+                    } label: {
+                        Text(target.title)
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 28)
+                            .foregroundStyle(workspace.selectionTarget == target ? StudioPalette.textPrimary : StudioPalette.textSecondary)
+                            .background(
+                                workspace.selectionTarget == target ? StudioPalette.accent : StudioPalette.panel,
+                                in: RoundedRectangle(cornerRadius: 7)
+                            )
+                    }
+                    .accessibilityLabel("\(target.title) selection")
+                }
+                Button {
+                    workspace.setSnap(!workspace.viewport.snapEnabled)
+                } label: {
+                    Text(workspace.viewport.snapEnabled ? "SNAP" : "FREE")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .frame(width: 48, height: 28)
+                        .foregroundStyle(workspace.viewport.snapEnabled ? StudioPalette.textPrimary : StudioPalette.textSecondary)
+                        .background(
+                            workspace.viewport.snapEnabled ? StudioPalette.pressed : StudioPalette.panel,
+                            in: RoundedRectangle(cornerRadius: 7)
+                        )
+                }
+                .accessibilityLabel(workspace.viewport.snapEnabled ? "Snap on" : "Snap off")
+                Button {
+                    workspace.frameSelection()
+                } label: {
+                    Image(systemName: "scope")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 32, height: 28)
+                        .foregroundStyle(StudioPalette.textPrimary)
+                        .background(StudioPalette.panel, in: RoundedRectangle(cornerRadius: 7))
+                }
+                .disabled(workspace.selectedObject == nil)
+                .accessibilityLabel("Frame selection")
+            }
+            HStack(spacing: 6) {
+                ForEach(ViewportBackground.allCases) { background in
+                    Button {
+                        workspace.setBackground(background)
+                    } label: {
+                        Text(background.title)
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 28)
+                            .foregroundStyle(workspace.viewport.background == background ? StudioPalette.textPrimary : StudioPalette.textSecondary)
+                            .background(
+                                workspace.viewport.background == background ? StudioPalette.accent : StudioPalette.panel,
+                                in: RoundedRectangle(cornerRadius: 7)
+                            )
+                    }
+                    .accessibilityLabel("\(background.title) background")
+                }
+            }
         }
     }
 
@@ -1118,6 +1584,40 @@ struct ContentView: View {
                         .foregroundStyle(StudioPalette.textBody)
                 }
                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
+
+                ForEach(MaterialChannel.allCases) { channel in
+                    HStack(spacing: 8) {
+                        Text(channel.rawValue)
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .foregroundStyle(StudioPalette.textSecondary)
+                            .frame(width: 48, alignment: .leading)
+                        Slider(
+                            value: Binding(
+                                get: { Double(workspace.materialValue(channel)) },
+                                set: { workspace.setMaterial(channel, value: Float($0)) }
+                            ),
+                            in: 0...1,
+                            onEditingChanged: { editing in
+                                if editing {
+                                    workspace.beginContinuousEdit()
+                                } else {
+                                    workspace.endContinuousEdit()
+                                }
+                            }
+                        )
+                        .tint(StudioPalette.accent)
+                    }
+                }
+
+                HStack(spacing: 6) {
+                    modelButton("EXTRUDE", action: workspace.extrudeSelection)
+                    modelButton("INSET", action: workspace.insetSelection)
+                }
+                .disabled(workspace.selectedTriangles.isEmpty)
+                modelButton("BEVEL", action: workspace.bevelSelection)
+                    .disabled(workspace.selectedTriangles.isEmpty)
+                modelButton("SUBDIV", action: workspace.subdivideSelection)
+                    .disabled(workspace.selectedObject == nil)
 
                 Divider().overlay(StudioPalette.divider)
 
@@ -1280,9 +1780,65 @@ struct ContentView: View {
         }
     }
 
+    private func modelButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                .frame(maxWidth: .infinity)
+                .frame(height: 30)
+                .foregroundStyle(StudioPalette.textPrimary)
+                .background(StudioPalette.input, in: RoundedRectangle(cornerRadius: 7))
+        }
+        .accessibilityLabel(title.capitalized)
+    }
+
+    private func shareText(_ text: String?, filename: String, empty: String) {
+        guard let text, !text.isEmpty else {
+            presentAlert("Export failed", empty)
+            return
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        do {
+            try text.data(using: .utf8)?.write(to: url, options: .atomic)
+            shareItem = ShareItem(items: [url])
+        } catch {
+            presentAlert("Export failed", error.localizedDescription)
+        }
+    }
+
+    private func importOBJResult(_ result: Result<[URL], Error>) {
+        do {
+            let urls = try result.get()
+            guard let url = urls.first else { return }
+            let hasAccess = url.startAccessingSecurityScopedResource()
+            defer {
+                if hasAccess { url.stopAccessingSecurityScopedResource() }
+            }
+            let text = try String(contentsOf: url, encoding: .utf8)
+            try workspace.importOBJ(text)
+        } catch {
+            presentAlert("Import failed", error.localizedDescription)
+        }
+    }
+
     private func presentAlert(_ title: String, _ message: String) {
         alertTitle = title
         alertMessage = message
         showingAlert = true
     }
+}
+
+private struct ShareItem: Identifiable {
+    let id = UUID()
+    let items: [Any]
+}
+
+private struct ActivityView: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

@@ -187,4 +187,44 @@ final class StudioMathTests: XCTestCase {
             objects: [PickCandidate(id: UUID(), kind: .sphere, modelMatrix: matrix_identity_float4x4)]
         ))
     }
+
+    func testFaceExtrudeInsetSubdivisionAndOBJ() throws {
+        let mesh = EngineMeshData(
+            vertices: [
+                triomesh_vertex(x: 0, y: 0, z: 0, nx: 0, ny: 0, nz: 1),
+                triomesh_vertex(x: 1, y: 0, z: 0, nx: 0, ny: 0, nz: 1),
+                triomesh_vertex(x: 1, y: 1, z: 0, nx: 0, ny: 0, nz: 1),
+                triomesh_vertex(x: 0, y: 1, z: 0, nx: 0, ny: 0, nz: 1)
+            ],
+            indices: [0, 1, 2, 0, 2, 3]
+        )
+        let ray = ViewportRay(origin: SIMD3(0.8, 0.2, 3), direction: SIMD3(0, 0, -1))
+        let hit = try XCTUnwrap(MeshEditing.closestTriangle(mesh: mesh, model: matrix_identity_float4x4, ray: ray))
+        let group = MeshEditing.faceGroup(mesh: mesh, triangle: hit.triangle)
+        XCTAssertEqual(group, [0, 1])
+
+        let extruded = try XCTUnwrap(MeshEditing.extrude(mesh, triangles: group, distance: 0.3))
+        XCTAssertGreaterThan(extruded.mesh.vertices.count, mesh.vertices.count)
+        XCTAssertEqual(extruded.mesh.vertices[4].z, 0.3, accuracy: 0.0001)
+
+        let inset = try XCTUnwrap(MeshEditing.inset(mesh, triangles: group, amount: 0.5))
+        XCTAssertGreaterThan(inset.mesh.vertices.count, mesh.vertices.count)
+        let inner = inset.mesh.vertices[4]
+        XCTAssertGreaterThan(inner.x, 0)
+        XCTAssertLessThan(inner.x, 1)
+
+        let subdivided = try XCTUnwrap(MeshEditing.subdivide(mesh))
+        XCTAssertEqual(subdivided.indices.count, mesh.indices.count * 4)
+
+        let document = MeshEditing.objDocument([("Quad", mesh, matrix_identity_float4x4)])
+        let parsed = try XCTUnwrap(MeshEditing.parseOBJ(document))
+        XCTAssertEqual(parsed.indices.count, mesh.indices.count)
+        XCTAssertEqual(parsed.vertices.count, mesh.vertices.count)
+
+        let csv = MeshEditing.materialCSV([
+            SceneObject(name: "Red, Panel", kind: .box, material: ObjectMaterial(red: 1, green: 0, blue: 0, roughness: 0.2, metallic: 1))
+        ])
+        XCTAssertTrue(csv.contains("\"Red, Panel\""))
+        XCTAssertTrue(csv.contains("1.0000,0.0000,0.0000,0.2000,1.0000,box"))
+    }
 }

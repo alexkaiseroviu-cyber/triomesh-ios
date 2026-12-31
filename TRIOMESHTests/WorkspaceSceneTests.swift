@@ -236,4 +236,62 @@ final class WorkspaceSceneTests: XCTestCase {
         workspace.setKeyIntensity(9)
         XCTAssertEqual(workspace.viewport.keyIntensity, 1.5, accuracy: 0.0001)
     }
+
+    func testMaterialsSnapOBJAndFaceEdit() throws {
+        let workspace = try makeWorkspace()
+        let source = """
+        v 0 0 0
+        v 1 0 0
+        v 1 1 0
+        v 0 1 0
+        f 1 2 3
+        f 1 3 4
+        """
+        try workspace.importOBJ(source)
+        let imported = try XCTUnwrap(workspace.objects.last)
+        XCTAssertEqual(imported.mesh?.indices.count, 6)
+
+        workspace.setSelectionTarget(.face)
+        let picked = workspace.pickObject(rayOrigin: SIMD3(0.8, 0.2, 2), rayDirection: SIMD3(0, 0, -1))
+        XCTAssertEqual(picked, imported.id)
+        XCTAssertEqual(workspace.selectedTriangles, [0, 1])
+
+        let before = try XCTUnwrap(workspace.objects.last?.mesh?.xyzn.count)
+        workspace.extrudeSelection()
+        let after = try XCTUnwrap(workspace.objects.last?.mesh?.xyzn.count)
+        XCTAssertGreaterThan(after, before)
+        workspace.undo()
+        XCTAssertEqual(workspace.objects.last?.mesh?.xyzn.count, before)
+
+        workspace.subdivideSelection()
+        XCTAssertEqual(workspace.objects.last?.mesh?.indices.count, 24)
+        workspace.undo()
+
+        workspace.setSnap(true)
+        workspace.setTransform(id: imported.id, channel: .position, axis: 0, value: 1.2)
+        XCTAssertEqual(workspace.transformValue(id: imported.id, channel: .position, axis: 0), 1, accuracy: 0.0001)
+
+        workspace.beginContinuousEdit()
+        workspace.setMaterial(.metallic, value: 0.8)
+        workspace.endContinuousEdit()
+        XCTAssertEqual(workspace.materialValue(.metallic), 0.8, accuracy: 0.0001)
+        XCTAssertTrue(workspace.materialDocument().contains("0.8000"))
+
+        let exported = try XCTUnwrap(workspace.objectDocument())
+        let parsed = try XCTUnwrap(MeshEditing.parseOBJ(exported))
+        XCTAssertEqual(parsed.indices.count, 6)
+
+        workspace.setBackground(.paper)
+        XCTAssertEqual(workspace.viewport.background, .paper)
+        workspace.undo()
+        XCTAssertEqual(workspace.viewport.background, .ink)
+
+        let legacy = Data("""
+        {"format":"triomesh-project","version":1,"metadata":{"selectedObjectID":null,"viewport":{"ambient":0.3,"gridOpacity":0.55,"keyIntensity":1,"preset":"studio","wireframe":false}},"scene":{"objects":[{"id":"11111111-1111-1111-1111-111111111111","kind":"box","name":"Legacy","position":{"x":0,"y":0,"z":0},"rotation":{"x":0,"y":0,"z":0},"scale":{"x":1,"y":1,"z":1}}]}}
+        """.utf8)
+        let legacyProject = try JSONDecoder().decode(TriomeshProject.self, from: legacy).validated()
+        XCTAssertEqual(legacyProject.metadata.viewport?.background, .ink)
+        XCTAssertEqual(legacyProject.objects.first?.material, .titanium)
+        XCTAssertNil(legacyProject.objects.first?.mesh)
+    }
 }

@@ -19,7 +19,9 @@ struct RenderObjectState: Identifiable {
     var modelMatrix: simd_float4x4
     var kind: PrimitiveKind
     var color: SIMD4<Float>
+    var surface: SIMD4<Float>
     var mesh: EngineMeshData
+    var highlightIndices: [UInt32]
 }
 
 /// Layout mirror of `ViewportUniforms` in Shaders.metal.
@@ -30,6 +32,7 @@ struct ViewportUniforms {
     var baseColor: SIMD4<Float>
     var selection: SIMD4<Float>
     var light: SIMD4<Float>
+    var surface: SIMD4<Float>
 }
 
 /// Immutable GPU mesh built from engine snapshot data. Shared between objects
@@ -102,7 +105,10 @@ private struct DrawItem {
     var modelMatrix: simd_float4x4
     var baseColor: SIMD4<Float>
     var isSelected: Bool
+    var surface: SIMD4<Float>
     var mesh: RenderMesh
+    var highlightBuffer: MTLBuffer?
+    var highlightCount: Int
 }
 
 /// MetalKit renderer. Owns the GPU pipeline; consumes engine-generated mesh
@@ -118,7 +124,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
     private let outlineDepthState: MTLDepthStencilState
     private let lock = NSLock()
     private var drawItems: [DrawItem] = []
-    private var meshCache: [PrimitiveKind: RenderMesh] = [:]
+    private var meshCache: [String: RenderMesh] = [:]
     private var gridMesh: RenderMesh?
     private var viewport = ViewportSettings.studio
 
@@ -226,25 +232,50 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
 
         lock.lock()
         for object in objects {
+            let signature = meshSignature(object)
             let mesh: RenderMesh
-            if let cached = meshCache[object.kind] {
+            if let cached = meshCache[signature] {
                 mesh = cached
             } else if let built = RenderMesh(device: device, mesh: object.mesh, buildEdges: true) {
-                meshCache[object.kind] = built
+                meshCache[signature] = built
                 mesh = built
             } else {
                 continue
+            }
+            var highlightBuffer: MTLBuffer?
+            var highlightCount = 0
+            if !object.highlightIndices.isEmpty {
+                highlightCount = object.highlightIndices.count
+                highlightBuffer = device.makeBuffer(
+                    bytes: object.highlightIndices,
+                    length: highlightCount * MemoryLayout<UInt32>.stride
+                )
             }
             items.append(DrawItem(
                 modelMatrix: object.modelMatrix,
                 baseColor: object.color,
                 isSelected: object.id == selectedID,
-                mesh: mesh
+                surface: object.surface,
+                mesh: mesh,
+                highlightBuffer: highlightBuffer,
+                highlightCount: highlightCount
             ))
         }
         drawItems = items
         self.viewport = viewport
         lock.unlock()
+    }
+
+    private func meshSignature(_ object: RenderObjectState) -> String {
+        var checksum: UInt32 = 0
+        for index in object.mesh.indices {
+            checksum = checksum &* 16777619 &+ index
+        }
+        if let vertex = object.mesh.vertices.first {
+            checksum = checksum &+ UInt32(bitPattern: vertex.x.bitPattern)
+            checksum = checksum &+ UInt32(bitPattern: vertex.z.bitPattern)
+        }
+        return "\(object.id.uuidString)-\(object.mesh.vertices.count)-\(object.mesh.indices.count)-\(checksum)"
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
@@ -285,7 +316,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         encoder.setDepthStencilState(depthState)
 
         if let grid {
-            var floor = ViewportPalette.floor
+            var floor = settings.background.gridColor
             floor.w = settings.gridOpacity
             var uniforms = ViewportUniforms(
                 modelMatrix: matrix_identity_float4x4,
@@ -293,7 +324,8 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                 cameraPosition: cameraPosition,
                 baseColor: floor,
                 selection: SIMD4<Float>(0, 0, 1, 0),
-                light: light
+                light: light,
+                surface: SIMD4<Float>(1, 0, 0, 0)
             )
             encoder.setVertexBuffer(grid.vertexBuffer, offset: 0, index: 0)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 2)
@@ -311,69 +343,95 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
 
         for item in items {
             if settings.wireframe {
-                guard let edgeIndexBuffer = item.mesh.edgeIndexBuffer, item.mesh.edgeIndexCount > 0 else { continue }
+                if let edgeIndexBuffer = item.mesh.edgeIndexBuffer, item.mesh.edgeIndexCount > 0 {
+                    var uniforms = ViewportUniforms(
+                        modelMatrix: item.modelMatrix,
+                        viewProjectionMatrix: viewProjection,
+                        cameraPosition: cameraPosition,
+                        baseColor: item.isSelected ? ViewportPalette.selection : item.baseColor,
+                        selection: SIMD4<Float>(0, 0, 0, 1),
+                        light: light,
+                        surface: item.surface
+                    )
+                    encoder.setDepthStencilState(outlineDepthState)
+                    encoder.setVertexBuffer(item.mesh.vertexBuffer, offset: 0, index: 0)
+                    encoder.setVertexBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 2)
+                    encoder.setFragmentBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 2)
+                    encoder.drawIndexedPrimitives(
+                        type: .line,
+                        indexCount: item.mesh.edgeIndexCount,
+                        indexType: .uint32,
+                        indexBuffer: edgeIndexBuffer,
+                        indexBufferOffset: 0
+                    )
+                }
+            } else {
                 var uniforms = ViewportUniforms(
                     modelMatrix: item.modelMatrix,
                     viewProjectionMatrix: viewProjection,
                     cameraPosition: cameraPosition,
-                    baseColor: item.isSelected ? ViewportPalette.selection : item.baseColor,
-                    selection: SIMD4<Float>(0, 0, 0, 1),
-                    light: light
+                    baseColor: item.baseColor,
+                    selection: SIMD4<Float>(item.isSelected ? 1 : 0, 0, 0, 0),
+                    light: light,
+                    surface: item.surface
                 )
-                encoder.setDepthStencilState(outlineDepthState)
+                encoder.setDepthStencilState(depthState)
                 encoder.setVertexBuffer(item.mesh.vertexBuffer, offset: 0, index: 0)
                 encoder.setVertexBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 2)
                 encoder.setFragmentBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 2)
                 encoder.drawIndexedPrimitives(
-                    type: .line,
-                    indexCount: item.mesh.edgeIndexCount,
+                    type: .triangle,
+                    indexCount: item.mesh.indexCount,
                     indexType: .uint32,
-                    indexBuffer: edgeIndexBuffer,
+                    indexBuffer: item.mesh.indexBuffer,
                     indexBufferOffset: 0
                 )
-                continue
+
+                if item.isSelected,
+                   let edgeIndexBuffer = item.mesh.edgeIndexBuffer,
+                   item.mesh.edgeIndexCount > 0 {
+                    var outlineUniforms = ViewportUniforms(
+                        modelMatrix: item.modelMatrix,
+                        viewProjectionMatrix: viewProjection,
+                        cameraPosition: cameraPosition,
+                        baseColor: ViewportPalette.selection,
+                        selection: SIMD4<Float>(0, 0, 0, 1),
+                        light: light,
+                        surface: item.surface
+                    )
+                    encoder.setDepthStencilState(outlineDepthState)
+                    encoder.setVertexBuffer(item.mesh.vertexBuffer, offset: 0, index: 0)
+                    encoder.setVertexBytes(&outlineUniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 2)
+                    encoder.setFragmentBytes(&outlineUniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 2)
+                    encoder.drawIndexedPrimitives(
+                        type: .line,
+                        indexCount: item.mesh.edgeIndexCount,
+                        indexType: .uint32,
+                        indexBuffer: edgeIndexBuffer,
+                        indexBufferOffset: 0
+                    )
+                }
             }
 
-            var uniforms = ViewportUniforms(
-                modelMatrix: item.modelMatrix,
-                viewProjectionMatrix: viewProjection,
-                cameraPosition: cameraPosition,
-                baseColor: item.baseColor,
-                selection: SIMD4<Float>(item.isSelected ? 1 : 0, 0, 0, 0),
-                light: light
-            )
-            encoder.setDepthStencilState(depthState)
-            encoder.setVertexBuffer(item.mesh.vertexBuffer, offset: 0, index: 0)
-            encoder.setVertexBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 2)
-            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 2)
-            encoder.drawIndexedPrimitives(
-                type: .triangle,
-                indexCount: item.mesh.indexCount,
-                indexType: .uint32,
-                indexBuffer: item.mesh.indexBuffer,
-                indexBufferOffset: 0
-            )
-
-            if item.isSelected,
-               let edgeIndexBuffer = item.mesh.edgeIndexBuffer,
-               item.mesh.edgeIndexCount > 0 {
-                var outlineUniforms = ViewportUniforms(
+            if let highlightBuffer = item.highlightBuffer, item.highlightCount >= 3 {
+                var highlightUniforms = ViewportUniforms(
                     modelMatrix: item.modelMatrix,
                     viewProjectionMatrix: viewProjection,
                     cameraPosition: cameraPosition,
                     baseColor: ViewportPalette.selection,
                     selection: SIMD4<Float>(0, 0, 0, 1),
-                    light: light
+                    light: light,
+                    surface: item.surface
                 )
                 encoder.setDepthStencilState(outlineDepthState)
                 encoder.setVertexBuffer(item.mesh.vertexBuffer, offset: 0, index: 0)
-                encoder.setVertexBytes(&outlineUniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 2)
-                encoder.setFragmentBytes(&outlineUniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 2)
+                encoder.setVertexBytes(&highlightUniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 2)
+                encoder.setFragmentBytes(&highlightUniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 2)
                 encoder.drawIndexedPrimitives(
-                    type: .line,
-                    indexCount: item.mesh.edgeIndexCount,
+                    type: .triangle,
+                    indexCount: item.highlightCount,
                     indexType: .uint32,
-                    indexBuffer: edgeIndexBuffer,
+                    indexBuffer: highlightBuffer,
                     indexBufferOffset: 0
                 )
             }
@@ -442,7 +500,12 @@ struct MetalViewportView: UIViewRepresentable {
     func makeUIView(context: Context) -> MTKView {
         let view = MTKView(frame: .zero, device: MTLCreateSystemDefaultDevice())
         view.backgroundColor = .black
-        view.clearColor = MTLClearColorMake(0, 0, 0, 1)
+        view.clearColor = MTLClearColor(
+            red: Double(workspace.viewport.background.clear.x),
+            green: Double(workspace.viewport.background.clear.y),
+            blue: Double(workspace.viewport.background.clear.z),
+            alpha: 1
+        )
         view.depthStencilPixelFormat = .depth32Float
         view.clearDepth = 1.0
         view.isPaused = true
@@ -481,6 +544,8 @@ struct MetalViewportView: UIViewRepresentable {
     func updateUIView(_ view: MTKView, context: Context) {
         guard let renderer = context.coordinator.renderer else { return }
         context.coordinator.workspace = workspace
+        let clear = workspace.viewport.background.clear
+        view.clearColor = MTLClearColor(red: Double(clear.x), green: Double(clear.y), blue: Double(clear.z), alpha: 1)
         renderer.updateScene(workspace.renderObjects, selectedID: workspace.selectedID, viewport: workspace.viewport)
         view.setNeedsDisplay()
     }

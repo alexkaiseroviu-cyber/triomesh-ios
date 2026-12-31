@@ -236,6 +236,406 @@ enum ViewportPicking {
     }
 }
 
+struct MeshEditResult {
+    var mesh: EngineMeshData
+    var faceTriangles: [Int]
+}
+
+enum MeshEditing {
+    private static let maximumIndexCount = 240_000
+
+    static func objDocument(_ items: [(name: String, mesh: EngineMeshData, model: simd_float4x4)]) -> String {
+        var lines = ["# TRIOMESH"]
+        var offset = 1
+        for item in items {
+            let name = item.name
+                .replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "\r", with: " ")
+            lines.append("o \(name)")
+            let normalMatrix = normalTransform(item.model)
+            for vertex in item.mesh.vertices {
+                let world = item.model * SIMD4<Float>(vertex.x, vertex.y, vertex.z, 1)
+                lines.append(String(format: "v %.6f %.6f %.6f", world.x, world.y, world.z))
+            }
+            for vertex in item.mesh.vertices {
+                let normal = normalize(normalMatrix * SIMD3<Float>(vertex.nx, vertex.ny, vertex.nz))
+                lines.append(String(format: "vn %.6f %.6f %.6f", normal.x, normal.y, normal.z))
+            }
+            var index = 0
+            while index + 2 < item.mesh.indices.count {
+                let a = Int(item.mesh.indices[index]) + offset
+                let b = Int(item.mesh.indices[index + 1]) + offset
+                let c = Int(item.mesh.indices[index + 2]) + offset
+                lines.append("f \(a)//\(a) \(b)//\(b) \(c)//\(c)")
+                index += 3
+            }
+            offset += item.mesh.vertices.count
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    static func parseOBJ(_ text: String) -> EngineMeshData? {
+        var positions: [SIMD3<Float>] = []
+        var normals: [SIMD3<Float>] = []
+        var vertices: [triomesh_vertex] = []
+        var indices: [UInt32] = []
+        var weld: [String: UInt32] = [:]
+        var suppliedNormals = false
+
+        func vertexIndex(position: Int, normal: Int?) -> UInt32? {
+            guard position >= 0, position < positions.count else { return nil }
+            let key = "\(position)/\(normal ?? -1)"
+            if let existing = weld[key] { return existing }
+            let point = positions[position]
+            let direction: SIMD3<Float>
+            if let normal, normal >= 0, normal < normals.count {
+                direction = normals[normal]
+                suppliedNormals = true
+            } else {
+                direction = SIMD3<Float>(0, 1, 0)
+            }
+            vertices.append(triomesh_vertex(
+                x: point.x, y: point.y, z: point.z,
+                nx: direction.x, ny: direction.y, nz: direction.z
+            ))
+            let index = UInt32(vertices.count - 1)
+            weld[key] = index
+            return index
+        }
+
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            let parts = line.split(whereSeparator: \.isWhitespace).map(String.init)
+            guard let head = parts.first else { continue }
+            if head == "v", parts.count >= 4,
+               let x = Float(parts[1]), let y = Float(parts[2]), let z = Float(parts[3]),
+               x.isFinite, y.isFinite, z.isFinite {
+                positions.append(SIMD3(x, y, z))
+            } else if head == "vn", parts.count >= 4,
+                      let x = Float(parts[1]), let y = Float(parts[2]), let z = Float(parts[3]),
+                      x.isFinite, y.isFinite, z.isFinite {
+                normals.append(normalize(SIMD3(x, y, z)))
+            } else if head == "f", parts.count >= 4 {
+                var face: [UInt32] = []
+                for token in parts.dropFirst() {
+                    let components = token.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+                    guard let rawPosition = Int(components[0]) else { return nil }
+                    let position = rawPosition < 0 ? positions.count + rawPosition : rawPosition - 1
+                    var normal: Int?
+                    if components.count >= 3, let rawNormal = Int(components[2]) {
+                        normal = rawNormal < 0 ? normals.count + rawNormal : rawNormal - 1
+                    }
+                    guard let index = vertexIndex(position: position, normal: normal) else { return nil }
+                    face.append(index)
+                }
+                guard face.count >= 3 else { continue }
+                if face.count == 3 {
+                    indices.append(contentsOf: face)
+                } else {
+                    for corner in 1..<(face.count - 1) {
+                        indices.append(contentsOf: [face[0], face[corner], face[corner + 1]])
+                    }
+                }
+            }
+        }
+        guard indices.count >= 3, indices.count.isMultiple(of: 3), indices.count <= maximumIndexCount else { return nil }
+        if !suppliedNormals {
+            recomputeNormals(&vertices, indices: indices)
+        }
+        return EngineMeshData(vertices: vertices, indices: indices)
+    }
+
+    static func materialCSV(_ objects: [SceneObject]) -> String {
+        var lines = ["name,red,green,blue,roughness,metallic,kind"]
+        for object in objects {
+            lines.append([
+                csvField(object.name),
+                decimal(object.material.red),
+                decimal(object.material.green),
+                decimal(object.material.blue),
+                decimal(object.material.roughness),
+                decimal(object.material.metallic),
+                object.kind.rawValue
+            ].joined(separator: ","))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    static func closestTriangle(mesh: EngineMeshData, model: simd_float4x4, ray: ViewportRay) -> (triangle: Int, distance: Float)? {
+        let determinant = simd_determinant(model)
+        guard determinant.isFinite, abs(determinant) > 0.0000001 else { return nil }
+        let inverse = simd_inverse(model)
+        let origin4 = inverse * SIMD4<Float>(ray.origin, 1)
+        let direction4 = inverse * SIMD4<Float>(ray.direction, 0)
+        guard origin4.x.isFinite, direction4.x.isFinite else { return nil }
+        let origin = SIMD3<Float>(origin4.x, origin4.y, origin4.z)
+        let direction = SIMD3<Float>(direction4.x, direction4.y, direction4.z)
+        var closest: (triangle: Int, distance: Float)?
+        let triangleCount = mesh.indices.count / 3
+        for triangle in 0..<triangleCount {
+            let a = position(mesh, mesh.indices[triangle * 3])
+            let b = position(mesh, mesh.indices[triangle * 3 + 1])
+            let c = position(mesh, mesh.indices[triangle * 3 + 2])
+            guard let distance = rayTriangle(origin: origin, direction: direction, a: a, b: b, c: c), distance > 0.0001 else {
+                continue
+            }
+            if closest == nil || distance < closest!.distance {
+                closest = (triangle, distance)
+            }
+        }
+        return closest
+    }
+
+    static func faceGroup(mesh: EngineMeshData, triangle: Int) -> [Int] {
+        let triangleCount = mesh.indices.count / 3
+        guard triangle >= 0, triangle < triangleCount, let seedNormal = triangleNormal(mesh, triangle) else { return [] }
+        var group: [Int] = []
+        var visited = Set<Int>()
+        var queue = [triangle]
+        while let current = queue.popLast() {
+            guard visited.insert(current).inserted else { continue }
+            group.append(current)
+            let currentPositions = trianglePositions(mesh, current)
+            for other in 0..<triangleCount where !visited.contains(other) {
+                guard let normal = triangleNormal(mesh, other), simd_dot(normal, seedNormal) > 0.98 else { continue }
+                if sharesPosition(currentPositions, trianglePositions(mesh, other)) {
+                    queue.append(other)
+                }
+            }
+        }
+        return group.sorted()
+    }
+
+    static func extrude(_ mesh: EngineMeshData, triangles: [Int], distance: Float) -> MeshEditResult? {
+        guard distance.isFinite, abs(distance) > 0.00001, let normal = groupNormal(mesh, triangles) else { return nil }
+        return splitFace(mesh, triangles: triangles) { position in
+            position + normal * distance
+        }
+    }
+
+    static func inset(_ mesh: EngineMeshData, triangles: [Int], amount: Float) -> MeshEditResult? {
+        guard amount.isFinite, amount > 0.0001, amount < 0.95 else { return nil }
+        let unique = uniqueCorners(mesh, triangles)
+        guard unique.count >= 3 else { return nil }
+        let centroid = unique.reduce(SIMD3<Float>(repeating: 0)) { partial, index in
+            partial + position(mesh, index)
+        } / Float(unique.count)
+        return splitFace(mesh, triangles: triangles) { position in
+            centroid + (position - centroid) * (1 - amount)
+        }
+    }
+
+    static func bevel(_ mesh: EngineMeshData, triangles: [Int], amount: Float) -> MeshEditResult? {
+        guard let inset = inset(mesh, triangles: triangles, amount: min(max(amount, 0.05), 0.75)) else { return nil }
+        return extrude(inset.mesh, triangles: inset.faceTriangles, distance: amount)
+    }
+
+    static func subdivide(_ mesh: EngineMeshData) -> EngineMeshData? {
+        let triangleCount = mesh.indices.count / 3
+        guard triangleCount > 0, triangleCount * 4 * 3 <= maximumIndexCount else { return nil }
+        var vertices = mesh.vertices
+        var midpoint: [UInt64: UInt32] = [:]
+
+        func middle(_ first: UInt32, _ second: UInt32) -> UInt32 {
+            let key = edgeKey(first, second)
+            if let existing = midpoint[key] { return existing }
+            let a = vertices[Int(first)]
+            let b = vertices[Int(second)]
+            let point = SIMD3<Float>(a.x + b.x, a.y + b.y, a.z + b.z) * 0.5
+            let direction = normalize(SIMD3<Float>(a.nx + b.nx, a.ny + b.ny, a.nz + b.nz))
+            vertices.append(triomesh_vertex(x: point.x, y: point.y, z: point.z, nx: direction.x, ny: direction.y, nz: direction.z))
+            let index = UInt32(vertices.count - 1)
+            midpoint[key] = index
+            return index
+        }
+
+        var indices: [UInt32] = []
+        indices.reserveCapacity(mesh.indices.count * 4)
+        var triangle = 0
+        while triangle + 2 < mesh.indices.count {
+            let a = mesh.indices[triangle]
+            let b = mesh.indices[triangle + 1]
+            let c = mesh.indices[triangle + 2]
+            let ab = middle(a, b)
+            let bc = middle(b, c)
+            let ca = middle(c, a)
+            indices.append(contentsOf: [a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca])
+            triangle += 3
+        }
+        return EngineMeshData(vertices: vertices, indices: indices)
+    }
+
+    private static func splitFace(_ mesh: EngineMeshData,
+                                  triangles: [Int],
+                                  relocate: (SIMD3<Float>) -> SIMD3<Float>) -> MeshEditResult? {
+        let selected = Array(Set(triangles.filter { $0 >= 0 && ($0 + 1) * 3 <= mesh.indices.count })).sorted()
+        guard !selected.isEmpty, mesh.indices.count + selected.count * 12 <= maximumIndexCount,
+              let normal = groupNormal(mesh, selected) else { return nil }
+        var vertices = mesh.vertices
+        var indices = mesh.indices
+        var remap: [UInt32: UInt32] = [:]
+        for triangle in selected {
+            for corner in 0..<3 {
+                let index = indices[triangle * 3 + corner]
+                if remap[index] != nil { continue }
+                let point = relocate(position(mesh, index))
+                guard point.x.isFinite else { return nil }
+                vertices.append(triomesh_vertex(x: point.x, y: point.y, z: point.z, nx: normal.x, ny: normal.y, nz: normal.z))
+                remap[index] = UInt32(vertices.count - 1)
+            }
+        }
+
+        var edgeUses: [UInt64: Int] = [:]
+        var directed: [UInt64: (UInt32, UInt32)] = [:]
+        for triangle in selected {
+            let corners = [indices[triangle * 3], indices[triangle * 3 + 1], indices[triangle * 3 + 2]]
+            for edge in 0..<3 {
+                let start = corners[edge]
+                let end = corners[(edge + 1) % 3]
+                let key = edgeKey(start, end)
+                edgeUses[key, default: 0] += 1
+                if directed[key] == nil { directed[key] = (start, end) }
+            }
+        }
+        for (key, count) in edgeUses where count == 1 {
+            guard let (start, end) = directed[key], let newStart = remap[start], let newEnd = remap[end] else { continue }
+            indices.append(contentsOf: [start, end, newEnd, start, newEnd, newStart])
+        }
+        for triangle in selected {
+            for corner in 0..<3 {
+                let source = indices[triangle * 3 + corner]
+                guard let replacement = remap[source] else { return nil }
+                indices[triangle * 3 + corner] = replacement
+            }
+        }
+        return MeshEditResult(mesh: EngineMeshData(vertices: vertices, indices: indices), faceTriangles: selected)
+    }
+
+    private static func uniqueCorners(_ mesh: EngineMeshData, _ triangles: [Int]) -> [UInt32] {
+        var seen = Set<UInt32>()
+        var corners: [UInt32] = []
+        for triangle in triangles where triangle >= 0 && (triangle + 1) * 3 <= mesh.indices.count {
+            for corner in 0..<3 {
+                let index = mesh.indices[triangle * 3 + corner]
+                if seen.insert(index).inserted { corners.append(index) }
+            }
+        }
+        return corners
+    }
+
+    private static func groupNormal(_ mesh: EngineMeshData, _ triangles: [Int]) -> SIMD3<Float>? {
+        var accumulated = SIMD3<Float>(repeating: 0)
+        for triangle in triangles {
+            guard let normal = triangleNormal(mesh, triangle) else { continue }
+            accumulated += normal
+        }
+        return normalize(accumulated)
+    }
+
+    private static func triangleNormal(_ mesh: EngineMeshData, _ triangle: Int) -> SIMD3<Float>? {
+        guard triangle >= 0, (triangle + 1) * 3 <= mesh.indices.count else { return nil }
+        let a = position(mesh, mesh.indices[triangle * 3])
+        let b = position(mesh, mesh.indices[triangle * 3 + 1])
+        let c = position(mesh, mesh.indices[triangle * 3 + 2])
+        return normalize(simd_cross(b - a, c - a))
+    }
+
+    private static func trianglePositions(_ mesh: EngineMeshData, _ triangle: Int) -> [SIMD3<Float>] {
+        (0..<3).map { corner in
+            let quantized = position(mesh, mesh.indices[triangle * 3 + corner]) * 10000
+            return SIMD3(quantized.x.rounded(), quantized.y.rounded(), quantized.z.rounded())
+        }
+    }
+
+    private static func sharesPosition(_ lhs: [SIMD3<Float>], _ rhs: [SIMD3<Float>]) -> Bool {
+        for left in lhs where rhs.contains(where: { $0 == left }) { return true }
+        return false
+    }
+
+    private static func position(_ mesh: EngineMeshData, _ index: UInt32) -> SIMD3<Float> {
+        let vertex = mesh.vertices[Int(index)]
+        return SIMD3(vertex.x, vertex.y, vertex.z)
+    }
+
+    private static func edgeKey(_ first: UInt32, _ second: UInt32) -> UInt64 {
+        let low = UInt64(min(first, second))
+        let high = UInt64(max(first, second))
+        return (low << 32) | high
+    }
+
+    private static func rayTriangle(origin: SIMD3<Float>,
+                                    direction: SIMD3<Float>,
+                                    a: SIMD3<Float>,
+                                    b: SIMD3<Float>,
+                                    c: SIMD3<Float>) -> Float? {
+        let edge1 = b - a
+        let edge2 = c - a
+        let p = simd_cross(direction, edge2)
+        let determinant = simd_dot(edge1, p)
+        if abs(determinant) < 0.0000001 { return nil }
+        let inverse = 1 / determinant
+        let offset = origin - a
+        let u = simd_dot(offset, p) * inverse
+        if u < 0 || u > 1 { return nil }
+        let q = simd_cross(offset, edge1)
+        let v = simd_dot(direction, q) * inverse
+        if v < 0 || u + v > 1 { return nil }
+        let distance = simd_dot(edge2, q) * inverse
+        return distance > 0 ? distance : nil
+    }
+
+    private static func recomputeNormals(_ vertices: inout [triomesh_vertex], indices: [UInt32]) {
+        var accumulated = Array(repeating: SIMD3<Float>(repeating: 0), count: vertices.count)
+        var triangle = 0
+        while triangle + 2 < indices.count {
+            let a = Int(indices[triangle])
+            let b = Int(indices[triangle + 1])
+            let c = Int(indices[triangle + 2])
+            let normal = simd_cross(
+                SIMD3(vertices[b].x - vertices[a].x, vertices[b].y - vertices[a].y, vertices[b].z - vertices[a].z),
+                SIMD3(vertices[c].x - vertices[a].x, vertices[c].y - vertices[a].y, vertices[c].z - vertices[a].z)
+            )
+            accumulated[a] += normal
+            accumulated[b] += normal
+            accumulated[c] += normal
+            triangle += 3
+        }
+        for index in vertices.indices {
+            let direction = normalize(accumulated[index])
+            vertices[index].nx = direction.x
+            vertices[index].ny = direction.y
+            vertices[index].nz = direction.z
+        }
+    }
+
+    private static func normalTransform(_ model: simd_float4x4) -> simd_float3x3 {
+        let linear = simd_float3x3(columns: (
+            SIMD3(model.columns.0.x, model.columns.0.y, model.columns.0.z),
+            SIMD3(model.columns.1.x, model.columns.1.y, model.columns.1.z),
+            SIMD3(model.columns.2.x, model.columns.2.y, model.columns.2.z)
+        ))
+        let determinant = simd_determinant(linear)
+        guard determinant.isFinite, abs(determinant) > 0.0000001 else { return matrix_identity_float3x3 }
+        return simd_transpose(simd_inverse(linear))
+    }
+
+    private static func normalize(_ value: SIMD3<Float>) -> SIMD3<Float> {
+        let length = simd_length(value)
+        guard length > 0.000001, length.isFinite else { return SIMD3(0, 1, 0) }
+        return value / length
+    }
+
+    private static func csvField(_ value: String) -> String {
+        guard value.contains(",") || value.contains("\"") || value.contains("\n") else { return value }
+        return "\"\(value.replacingOccurrences(of: "\"", with: "\"\""))\""
+    }
+
+    private static func decimal(_ value: Float) -> String {
+        String(format: "%.4f", value)
+    }
+}
+
 /// Thread-safe orbit camera shared between gesture handling on the main thread
 /// and the render loop.
 final class StudioCamera {

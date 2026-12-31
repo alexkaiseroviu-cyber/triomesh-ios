@@ -15,6 +15,7 @@ struct ViewportUniforms {
     float4 baseColor;
     float4 selection;   // z: flat grid color, w: unlit edge
     float4 light;       // x ambient, y key intensity
+    float4 surface;     // x roughness, y metallic
 };
 
 struct VertexOut {
@@ -60,13 +61,17 @@ fragment float4 triomesh_fragment_main(VertexOut in [[stage_in]],
     }
 
     const float keyScale = max(uniforms.light.y, 0.0);
+    const float roughness = clamp(uniforms.surface.x, 0.04, 1.0);
+    const float metallic = clamp(uniforms.surface.y, 0.0, 1.0);
     const float3 keyDirection = normalize(float3(0.45, 0.8, 0.6));
     const float diffuse = max(dot(normal, keyDirection), 0.0) * keyScale;
     const float3 halfway = normalize(keyDirection + viewDirection);
-    const float specular = pow(max(dot(normal, halfway), 0.0), 48.0) * 0.35 * keyScale;
+    const float shininess = mix(96.0, 6.0, roughness);
+    const float specular = pow(max(dot(normal, halfway), 0.0), shininess) * (1.0 - roughness) * keyScale;
     const float fill = max(dot(normal, normalize(float3(-0.55, 0.3, -0.65))), 0.0) * 0.18 * keyScale;
     const float ambient = clamp(uniforms.light.x, 0.0, 1.0);
+    const float3 specularColor = mix(float3(1.0), uniforms.baseColor.rgb, metallic);
 
-    const float3 color = uniforms.baseColor.rgb * (ambient + diffuse + fill) + float3(specular);
+    const float3 color = uniforms.baseColor.rgb * (ambient + diffuse * mix(1.0, 0.2, metallic) + fill) + specularColor * specular;
     return float4(color, 1.0);
 }

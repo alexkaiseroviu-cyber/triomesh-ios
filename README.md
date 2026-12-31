@@ -44,7 +44,10 @@ A successful simulator build is not physical-device verification or App Store re
 
 - Adaptive SwiftUI workspace for compact iPhone and regular-width iPad layouts.
 - MetalKit viewport with a custom Blinn-Phong renderer, depth testing, reference ground grid, drag-to-orbit, pinch zoom, double-tap camera reset, and tap-to-select.
-- Viewport controls under the canvas: grid opacity, Studio / Soft / Dramatic / Flat lighting (ambient and key stay individually editable), and a shaded/wireframe toggle. Settings persist in the project, survive legacy files by falling back to Studio, and undo with the rest of the scene.
+- Per-object material color, roughness, and metallic, with a material CSV export.
+- Object or face selection. Face tools extrude, inset, bevel, and subdivide the selected face or the whole mesh, with undo.
+- OBJ import and export.
+- Viewport backgrounds Ink, Graphite, and Paper, plus grid snap and frame-selection.
 - Native Cube, Sphere, and Cone creation, each rendered from validated engine-generated vertex/index snapshots.
 - Scene hierarchy, selection, rename, duplicate, and delete.
 - Per-object position, rotation, and scale controls.
@@ -69,7 +72,7 @@ The native geometry engine owns mesh geometry truth; the Metal renderer consumes
 
 ## Remaining iOS work
 
-- Object picking in the Metal viewport: a tap selects the closest primitive by its transformed bounds, and a miss clears the selection. Vertex, edge, and face component picking is still remaining.
+- Vertex and edge component picking, edge-level bevel, and editable topology inside the C++ engine are still remaining. Face selection, extrude, inset, bevel, and triangle subdivision run on the Swift mesh copy.
 - Deterministic modeling operations and transactional undo inside the native engine.
 - Implement vertex/edge/face selection, transforms, extrusion, inset, bevel, subdivision, and transactional undo/redo.
 - Add Model I/O import/export and USD/USDZ round-trip fixtures.
