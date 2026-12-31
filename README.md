@@ -21,6 +21,14 @@ cmake --build build/engine --parallel 2
 ctest --test-dir build/engine --output-on-failure
 ```
 
+Versioned git hooks live in `.githooks/` and call `scripts/hook-lib.sh`. Enable them once per clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+`pre-commit` rejects conflict markers, invalid staged JSON or property lists, and Swift calls to engine symbols the C header does not declare. It runs the engine tests when engine sources are staged. `pre-push` always runs the engine tests, and on a Mac it also builds the unsigned simulator app. Set `TRIOMESH_SKIP_XCODE=1` to push without that build. If `cmake` is not installed, the hooks compile the same tests with `g++`.
+
 CI runs the engine tests on Ubuntu and the iOS simulator build and unit tests on macOS.
 
 **Independent native Apple application.** This is a standalone Xcode application project, not an Expo wrapper.

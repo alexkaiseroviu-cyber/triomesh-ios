@@ -1,0 +1,13 @@
+#!/bin/sh
+# Fast checks before a commit. Engine tests run only when engine sources are staged.
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+# shellcheck disable=SC1091
+. scripts/hook-lib.sh
+reject_conflict_markers
+validate_staged_documents
+check_engine_abi
+if staged_engine_changes; then
+    echo "git hook: engine sources changed, running engine tests"
+    run_engine_tests
+fi
