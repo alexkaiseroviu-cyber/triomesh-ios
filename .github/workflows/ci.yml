@@ -33,51 +33,98 @@ jobs:
       - name: Run native engine tests
         run: ctest --test-dir build/engine --output-on-failure
       - name: Validate project schema JSON
-        run: python -m json.tool engine/project-format.schema.json > /dev/null
+        run: python3 -m json.tool engine/project-format.schema.json > /dev/null
 
-  ios-build-and-test:
-    name: iOS simulator build and tests
+  ios-build-analyze-unit:
+    name: iOS build, static analyzer & unit tests
     runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Print Xcode & SDK version
+        run: xcodebuild -version
       - name: Build iOS simulator application
         run: xcodebuild -project TRIOMESH.xcodeproj -scheme TRIOMESH -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build
-      - name: Run iOS unit tests
+      - name: Run Xcode Static Analyzer
+        run: xcodebuild -project TRIOMESH.xcodeproj -scheme TRIOMESH -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO analyze
+      - name: Run iOS unit tests (TRIOMESHTests)
         run: |
-          # Select from structured simulator data instead of parsing the human-readable list.
           set -o pipefail
           DEVICE_ID=$(xcrun simctl list devices available --json | python3 -c '
-          import json
-          import sys
-
+          import json, sys
           runtimes = json.load(sys.stdin)["devices"]
           prefix = "com.apple.CoreSimulator.SimRuntime.iOS-"
-          ios = sorted(
-              (key for key in runtimes if key.startswith(prefix)),
-              key=lambda key: tuple(map(int, key[len(prefix):].split("-"))),
-              reverse=True,
-          )
+          ios = sorted((k for k in runtimes if k.startswith(prefix)), key=lambda k: tuple(map(int, k[len(prefix):].split("-"))), reverse=True)
           for runtime in ios:
               for device in runtimes[runtime]:
                   if device.get("isAvailable") and device["name"].startswith("iPhone "):
-                      print(device["udid"])
-                      sys.exit(0)
-          sys.exit("No available iPhone simulator found. Check the runner’s installed iOS runtimes.")
+                      print(device["udid"]); sys.exit(0)
+          sys.exit("No available iPhone simulator found.")
           ')
-          echo "Using simulator id: $DEVICE_ID"
-          # Capture the full log so failing tests can be surfaced as step
-          # annotations; the raw Actions log view is truncated after the run.
+          echo "Using iPhone simulator id: $DEVICE_ID"
           set +e
-          xcodebuild -project TRIOMESH.xcodeproj -scheme TRIOMESH -sdk iphonesimulator -configuration Debug -destination "id=$DEVICE_ID" CODE_SIGNING_ALLOWED=NO test 2>&1 | tee /tmp/ios-test.log
+          xcodebuild -project TRIOMESH.xcodeproj -scheme TRIOMESH -sdk iphonesimulator -configuration Debug -destination "id=$DEVICE_ID" -only-testing:TRIOMESHTests CODE_SIGNING_ALLOWED=NO test 2>&1 | tee /tmp/ios-unit-test.log
           status=$?
           set -e
+          grep -E "Executed [0-9]+ tests?" /tmp/ios-unit-test.log || true
           if [ "$status" -ne 0 ]; then
-            awk '/Testing failed:/{flag=1} flag{print; if (++count >= 50) exit}' /tmp/ios-test.log | while IFS= read -r line; do
-              echo "::error::${line:0:900}"
-            done
-            grep -E "Test Case .* (failed|crashed)" /tmp/ios-test.log | head -20 | while IFS= read -r line; do
+            grep -E "Test Case .* (failed|crashed)" /tmp/ios-unit-test.log | head -20 | while IFS= read -r line; do
               echo "::error::${line:0:900}"
             done
             exit "$status"
           fi
+
+  ios-ui-tests:
+    name: XCUITest & screenshots (${{ matrix.family }})
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [iPhone, iPad]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Run XCUITest on ${{ matrix.family }} simulator
+        env:
+          DEVICE_FAMILY: ${{ matrix.family }}
+        run: |
+          set -o pipefail
+          DEVICE_ID=$(xcrun simctl list devices available --json | python3 -c '
+          import json, os, sys
+          family = os.environ["DEVICE_FAMILY"]
+          runtimes = json.load(sys.stdin)["devices"]
+          prefix = "com.apple.CoreSimulator.SimRuntime.iOS-"
+          ios = sorted((k for k in runtimes if k.startswith(prefix)), key=lambda k: tuple(map(int, k[len(prefix):].split("-"))), reverse=True)
+          for runtime in ios:
+              for device in runtimes[runtime]:
+                  if device.get("isAvailable") and device["name"].startswith(family):
+                      print(device["udid"]); sys.exit(0)
+          sys.exit(f"No available {family} simulator found.")
+          ')
+          echo "Using $DEVICE_FAMILY simulator id: $DEVICE_ID"
+          rm -rf /tmp/ui-tests.xcresult /tmp/screenshots
+          mkdir -p /tmp/screenshots
+          set +e
+          xcodebuild -project TRIOMESH.xcodeproj -scheme TRIOMESH -sdk iphonesimulator -configuration Debug -destination "id=$DEVICE_ID" -only-testing:TRIOMESHUITests -resultBundlePath /tmp/ui-tests.xcresult CODE_SIGNING_ALLOWED=NO test 2>&1 | tee /tmp/ui-test.log
+          status=$?
+          set -e
+          grep -E "Executed [0-9]+ tests?" /tmp/ui-test.log || true
+          if [ -d /tmp/ui-tests.xcresult ]; then
+            xcrun xcresulttool export attachments --path /tmp/ui-tests.xcresult --output-path /tmp/screenshots || true
+          fi
+          # Also capture a clean PNG of the booted simulator as a direct fallback
+          xcrun simctl io "$DEVICE_ID" screenshot "/tmp/screenshots/${DEVICE_FAMILY}-final.png" || true
+          ls -la /tmp/screenshots
+          if [ "$status" -ne 0 ]; then
+            grep -E "Test Case .* (failed|crashed)" /tmp/ui-test.log | head -20 | while IFS= read -r line; do
+              echo "::error::${line:0:900}"
+            done
+            exit "$status"
+          fi
+      - name: Upload ${{ matrix.family }} simulator screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: triomesh-screenshots-${{ matrix.family }}
+          path: /tmp/screenshots
+          retention-days: 30

@@ -22,7 +22,7 @@ private enum StudioPalette {
     static let textSecondary = Color(hex: 0xA6ADB7)
     static let disabled = Color(hex: 0x656B73)
     static let success = Color(hex: 0x45B881)
-    static let warning = Color(hex: 0xE6AA45)
+    static let warning = Color(hex: 0x9AA5B4)
     static let error = Color(hex: 0xE35D6A)
 }
 
@@ -1456,6 +1456,7 @@ struct ContentView: View {
         .padding(14)
         .background(StudioPalette.chromeTop.ignoresSafeArea())
         .preferredColorScheme(.dark)
+        .dynamicTypeSize(.xSmall ... .accessibility2)
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
                 workspace.flushAutosave()
@@ -1463,6 +1464,9 @@ struct ContentView: View {
         }
         .onDisappear {
             workspace.flushAutosave()
+        }
+        .onOpenURL { url in
+            handleOpenURL(url)
         }
         .sheet(isPresented: $inspectorPresented) {
             inspector
@@ -1538,6 +1542,7 @@ struct ContentView: View {
                     .font(.system(size: 22, weight: .bold, design: .rounded))
                     .tracking(0.7)
                     .foregroundStyle(StudioPalette.textPrimary)
+                    .accessibilityIdentifier("triomesh.header.title")
                 Text("IOS · 3D MODELING STUDIO")
                     .font(.system(size: 9, weight: .semibold, design: .monospaced))
                     .tracking(1.15)
@@ -1556,6 +1561,9 @@ struct ContentView: View {
             }
             .disabled(!workspace.canUndo)
             .accessibilityLabel("Undo")
+            .accessibilityIdentifier("triomesh.action.undo")
+            .keyboardShortcut("z", modifiers: .command)
+            .hoverEffect(.highlight)
 
             Button {
                 workspace.redo()
@@ -1567,6 +1575,9 @@ struct ContentView: View {
             }
             .disabled(!workspace.canRedo)
             .accessibilityLabel("Redo")
+            .accessibilityIdentifier("triomesh.action.redo")
+            .keyboardShortcut("z", modifiers: [.command, .shift])
+            .hoverEffect(.highlight)
 
             Menu {
                 Button {
@@ -1574,23 +1585,27 @@ struct ContentView: View {
                 } label: {
                     Label("Open Project…", systemImage: "folder")
                 }
+                .keyboardShortcut("o", modifiers: .command)
                 Button {
                     exportDocument = TriomeshProjectDocument(project: workspace.currentProject())
                     isExporting = true
                 } label: {
                     Label("Save Project As…", systemImage: "square.and.arrow.down")
                 }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
                 Divider()
                 Button {
                     workspace.resetCamera()
                 } label: {
                     Label("Reset View", systemImage: "viewfinder")
                 }
+                .keyboardShortcut("r", modifiers: .command)
                 Button {
                     workspace.frameSelection()
                 } label: {
                     Label("Frame Selection", systemImage: "scope")
                 }
+                .keyboardShortcut("f", modifiers: .command)
                 Divider()
                 Button {
                     isImportingOBJ = true
@@ -1651,6 +1666,8 @@ struct ContentView: View {
                     .background(StudioPalette.panel, in: RoundedRectangle(cornerRadius: 10))
             }
             .accessibilityLabel("Project actions")
+            .accessibilityIdentifier("triomesh.action.menu")
+            .hoverEffect(.highlight)
 
             if horizontalSizeClass != .regular {
                 Button {
@@ -1662,6 +1679,8 @@ struct ContentView: View {
                         .background(StudioPalette.panel, in: RoundedRectangle(cornerRadius: 10))
                 }
                 .accessibilityLabel("Open object inspector")
+                .accessibilityIdentifier("triomesh.action.inspector")
+                .hoverEffect(.highlight)
             }
         }
         .foregroundStyle(.white)
@@ -1730,6 +1749,7 @@ struct ContentView: View {
                         )
                 }
                 .accessibilityLabel(workspace.viewport.wireframe ? "Wireframe on" : "Shaded")
+                .accessibilityIdentifier("triomesh.toggle.wireframe")
             }
 
             viewportSlider(
@@ -1784,6 +1804,8 @@ struct ContentView: View {
                 }
             )
             .tint(StudioPalette.accent)
+            .accessibilityLabel(title)
+            .accessibilityValue(text)
             Text(text)
                 .font(.system(size: 9, weight: .medium, design: .monospaced))
                 .foregroundStyle(.white)
@@ -1792,7 +1814,7 @@ struct ContentView: View {
         }
     }
 
-    private var modelingRow: some View {
+        private var modelingRow: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 ForEach(SelectionTarget.allCases) { target in
@@ -1810,6 +1832,7 @@ struct ContentView: View {
                             )
                     }
                     .accessibilityLabel("\(target.title) selection")
+                    .accessibilityIdentifier("triomesh.target.\(target.rawValue)")
                 }
                 Button {
                     workspace.setSnap(!workspace.viewport.snapEnabled)
@@ -1824,6 +1847,7 @@ struct ContentView: View {
                         )
                 }
                 .accessibilityLabel(workspace.viewport.snapEnabled ? "Snap on" : "Snap off")
+                .accessibilityIdentifier("triomesh.toggle.snap")
                 Button {
                     workspace.frameSelection()
                 } label: {
@@ -1863,6 +1887,7 @@ struct ContentView: View {
                         .background(workspace.sculptEnabled ? StudioPalette.accent : StudioPalette.panel, in: RoundedRectangle(cornerRadius: 7))
                 }
                 .accessibilityLabel(workspace.sculptEnabled ? "Sculpt on" : "Orbit")
+                .accessibilityIdentifier("triomesh.toggle.sculpt")
             }
         }
     }
@@ -1881,6 +1906,7 @@ struct ContentView: View {
                         .background(StudioPalette.accent, in: RoundedRectangle(cornerRadius: 9))
                 }
                 .accessibilityLabel("Add \(kind.title)")
+                .accessibilityIdentifier("triomesh.add.\(kind.rawValue)")
             }
 
             Button(action: workspace.resetCamera) {
@@ -2042,6 +2068,8 @@ struct ContentView: View {
                     }
                     .buttonStyle(.bordered)
                     .tint(StudioPalette.accent)
+                    .accessibilityIdentifier("triomesh.action.duplicate")
+                    .keyboardShortcut("d", modifiers: .command)
 
                     Button(role: .destructive, action: workspace.deleteSelected) {
                         Image(systemName: "trash")
@@ -2049,6 +2077,7 @@ struct ContentView: View {
                     }
                     .buttonStyle(.bordered)
                     .accessibilityLabel("Delete object")
+                    .accessibilityIdentifier("triomesh.action.delete")
                 }
                 Spacer(minLength: 0)
             } else {
@@ -2168,6 +2197,27 @@ struct ContentView: View {
                 .foregroundStyle(StudioPalette.textSecondary)
         }
         .foregroundStyle(.white)
+    }
+
+    private func handleOpenURL(_ url: URL) {
+        let hasAccess = url.startAccessingSecurityScopedResource()
+        defer {
+            if hasAccess {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        do {
+            if url.pathExtension.lowercased() == "obj" {
+                let text = try String(contentsOf: url, encoding: .utf8)
+                try workspace.importOBJ(text)
+                presentAlert("OBJ imported", "The OBJ file was imported successfully.")
+            } else {
+                try workspace.openProject(at: url)
+                presentAlert("Project opened", "The TRIOMESH project was loaded successfully.")
+            }
+        } catch {
+            presentAlert("Open failed", error.localizedDescription)
+        }
     }
 
     private func importResult(_ result: Result<[URL], Error>) {

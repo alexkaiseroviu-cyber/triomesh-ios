@@ -8,7 +8,7 @@ enum ViewportPalette {
     static let axisX = SIMD4<Float>(206.0 / 255.0, 116.0 / 255.0, 116.0 / 255.0, 1)
     static let axisY = SIMD4<Float>(116.0 / 255.0, 188.0 / 255.0, 102.0 / 255.0, 1)
     static let axisZ = SIMD4<Float>(70.0 / 255.0, 120.0 / 255.0, 183.0 / 255.0, 1)
-    static let activeTransform = SIMD4<Float>(223.0 / 255.0, 192.0 / 255.0, 101.0 / 255.0, 1)
+    static let activeTransform = SIMD4<Float>(214.0 / 255.0, 220.0 / 255.0, 228.0 / 255.0, 1)
     static let measurement = SIMD4<Float>(67.0 / 255.0, 130.0 / 255.0, 235.0 / 255.0, 1)
 }
 
@@ -232,10 +232,13 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
     func updateScene(_ objects: [RenderObjectState], selectedID: UUID?, viewport: ViewportSettings) {
         var items: [DrawItem] = []
         items.reserveCapacity(objects.count)
+        var usedSignatures: Set<String> = []
+        usedSignatures.reserveCapacity(objects.count)
 
         lock.lock()
         for object in objects {
             let signature = meshSignature(object)
+            usedSignatures.insert(signature)
             let mesh: RenderMesh
             if let cached = meshCache[signature] {
                 mesh = cached
@@ -275,27 +278,38 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                 lineCount: lineCount
             ))
         }
+        meshCache = meshCache.filter { usedSignatures.contains($0.key) }
         drawItems = items
         self.viewport = viewport
         lock.unlock()
     }
 
     private func meshSignature(_ object: RenderObjectState) -> String {
-        var checksum: UInt32 = 0
+        var hash: UInt64 = 14695981039346656037
+        let fnvPrime: UInt64 = 1099511628211
+        @inline(__always) func mix(_ word: UInt32) {
+            hash ^= UInt64(word)
+            hash &*= fnvPrime
+        }
         for index in object.mesh.indices {
-            checksum = checksum &* 16777619 &+ index
+            mix(index)
         }
-        if let vertex = object.mesh.vertices.first {
-            checksum = checksum &+ vertex.x.bitPattern
-            checksum = checksum &+ vertex.z.bitPattern
+        for vertex in object.mesh.vertices {
+            mix(vertex.x.bitPattern)
+            mix(vertex.y.bitPattern)
+            mix(vertex.z.bitPattern)
+            mix(vertex.nx.bitPattern)
+            mix(vertex.ny.bitPattern)
+            mix(vertex.nz.bitPattern)
         }
-        return "\(object.id.uuidString)-\(object.mesh.vertices.count)-\(object.mesh.indices.count)-\(checksum)"
+        return "\(object.id.uuidString)-\(object.mesh.vertices.count)-\(object.mesh.indices.count)-\(hash)"
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
-        guard let drawable = view.currentDrawable,
+        guard view.drawableSize.width > 0 && view.drawableSize.height > 0,
+              let drawable = view.currentDrawable,
               let renderPassDescriptor = view.currentRenderPassDescriptor,
               let commandBuffer = commandQueue.makeCommandBuffer(),
               let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) else {
@@ -502,7 +516,7 @@ final class ViewportPanGesture: UIPanGestureRecognizer {
     }
 }
 
-final class ViewportCoordinator: NSObject {
+final class ViewportCoordinator: NSObject, UIPencilInteractionDelegate {
     var renderer: ViewportRenderer?
     weak var workspace: WorkspaceScene?
 
@@ -583,6 +597,25 @@ final class ViewportCoordinator: NSObject {
         workspace.pickObject(rayOrigin: ray.origin, rayDirection: ray.direction)
         view.setNeedsDisplay()
     }
+
+    @MainActor
+    @objc func handleScroll(_ gesture: UIPanGestureRecognizer) {
+        guard let renderer, let view = gesture.view else { return }
+        let translation = gesture.translation(in: view)
+        let dy = Float(translation.y)
+        let scale = exp(-dy * 0.005)
+        let clampedScale = min(max(scale, 0.9), 1.1)
+        renderer.zoom(byScale: clampedScale)
+        gesture.setTranslation(.zero, in: view)
+        view.setNeedsDisplay()
+    }
+
+    @MainActor
+    func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+        guard let workspace else { return }
+        workspace.setSculpt(!workspace.sculptEnabled)
+        interaction.view?.setNeedsDisplay()
+    }
 }
 
 /// SwiftUI bridge hosting the MetalKit viewport.
@@ -610,6 +643,12 @@ struct MetalViewportView: UIViewRepresentable {
         view.enableSetNeedsDisplay = true
         view.autoResizeDrawable = true
 
+        view.isAccessibilityElement = true
+        view.accessibilityIdentifier = "triomesh.viewport"
+        view.accessibilityTraits = .allowsDirectInteraction
+        view.accessibilityLabel = "3D Modeling Viewport"
+        view.accessibilityHint = "Drag to orbit, pinch to zoom, double tap to reset view, tap to select."
+
         guard let device = view.device,
               let renderer = ViewportRenderer(
                   device: device,
@@ -634,9 +673,27 @@ struct MetalViewportView: UIViewRepresentable {
         singleTap.require(toFail: doubleTap)
         view.addGestureRecognizer(singleTap)
 
+        let scrollPan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(ViewportCoordinator.handleScroll(_:)))
+        scrollPan.allowedScrollTypesMask = .all
+        scrollPan.maximumNumberOfTouches = 0
+        view.addGestureRecognizer(scrollPan)
+
+        let pencilInteraction = UIPencilInteraction()
+        pencilInteraction.delegate = context.coordinator
+        view.addInteraction(pencilInteraction)
+
         renderer.updateScene(workspace.renderObjects, selectedID: workspace.selectedID, viewport: workspace.viewport)
+        updateAccessibilityValue(for: view, workspace: workspace)
         view.setNeedsDisplay()
         return view
+    }
+
+    private func updateAccessibilityValue(for view: MTKView, workspace: WorkspaceScene) {
+        let objectCount = workspace.renderObjects.count
+        let selectedName = workspace.selectedObject?.name ?? "none"
+        let targetTitle = workspace.selectionTarget.title
+        let sculptMode = workspace.sculptEnabled ? "Sculpt" : "Orbit"
+        view.accessibilityValue = "\(objectCount) objects, selected: \(selectedName), target: \(targetTitle), mode: \(sculptMode)"
     }
 
     func updateUIView(_ view: MTKView, context: Context) {
@@ -645,6 +702,7 @@ struct MetalViewportView: UIViewRepresentable {
         let clear = workspace.viewport.background.clear
         view.clearColor = MTLClearColor(red: Double(clear.x), green: Double(clear.y), blue: Double(clear.z), alpha: 1)
         renderer.updateScene(workspace.renderObjects, selectedID: workspace.selectedID, viewport: workspace.viewport)
+        updateAccessibilityValue(for: view, workspace: workspace)
         view.setNeedsDisplay()
     }
 }

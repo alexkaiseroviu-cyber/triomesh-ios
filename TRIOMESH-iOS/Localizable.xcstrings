@@ -1,0 +1,42 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "TRIOMESH": {
+      "comment": "Application display name"
+    },
+    "IOS · 3D MODELING STUDIO": {
+      "comment": "Workspace header subtitle"
+    },
+    "Open Project…": {
+      "comment": "Menu item to open a .triomesh project"
+    },
+    "Save Project As…": {
+      "comment": "Menu item to export a .triomesh project"
+    },
+    "Reset View": {
+      "comment": "Reset 3D viewport camera"
+    },
+    "Frame Selection": {
+      "comment": "Frame the selected 3D object in the viewport"
+    },
+    "Import OBJ…": {
+      "comment": "Import Wavefront OBJ mesh"
+    },
+    "Export OBJ…": {
+      "comment": "Export Wavefront OBJ mesh"
+    },
+    "Export USDZ…": {
+      "comment": "Export Apple USDZ 3D asset"
+    },
+    "Preview in AR": {
+      "comment": "Launch ARKit preview of current scene"
+    },
+    "Undo": {
+      "comment": "Undo last scene edit"
+    },
+    "Redo": {
+      "comment": "Redo undone scene edit"
+    }
+  },
+  "version": "1.0"
+}
