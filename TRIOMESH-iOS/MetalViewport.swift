@@ -355,6 +355,7 @@ final class ViewportCoordinator: NSObject {
         view.setNeedsDisplay()
     }
 
+    @MainActor
     @objc func handleSingleTap(_ gesture: UITapGestureRecognizer) {
         guard let renderer, let view = gesture.view, let workspace else { return }
         let size = view.bounds.size
