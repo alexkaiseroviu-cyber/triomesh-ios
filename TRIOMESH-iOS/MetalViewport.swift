@@ -29,6 +29,7 @@ struct ViewportUniforms {
     var cameraPosition: SIMD4<Float>
     var baseColor: SIMD4<Float>
     var selection: SIMD4<Float>
+    var light: SIMD4<Float>
 }
 
 /// Immutable GPU mesh built from engine snapshot data. Shared between objects
@@ -112,34 +113,27 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private let pipelineState: MTLRenderPipelineState
+    private let gridPipelineState: MTLRenderPipelineState
     private let depthState: MTLDepthStencilState
     private let outlineDepthState: MTLDepthStencilState
     private let lock = NSLock()
     private var drawItems: [DrawItem] = []
     private var meshCache: [PrimitiveKind: RenderMesh] = [:]
     private var gridMesh: RenderMesh?
+    private var viewport = ViewportSettings.studio
 
     init?(device: MTLDevice, colorPixelFormat: MTLPixelFormat, camera: StudioCamera) {
         guard let commandQueue = device.makeCommandQueue(),
               let library = device.makeDefaultLibrary(),
-              let vertexFunction = library.makeFunction(name: "triomesh_vertex_main"),
-              let fragmentFunction = library.makeFunction(name: "triomesh_fragment_main") else {
+              let pipelineState = Self.makePipeline(device: device, library: library, pixelFormat: colorPixelFormat, blending: false),
+              let gridPipelineState = Self.makePipeline(device: device, library: library, pixelFormat: colorPixelFormat, blending: true) else {
             return nil
         }
         self.device = device
         self.commandQueue = commandQueue
         self.camera = camera
-
-        let pipelineDescriptor = MTLRenderPipelineDescriptor()
-        pipelineDescriptor.vertexFunction = vertexFunction
-        pipelineDescriptor.fragmentFunction = fragmentFunction
-        pipelineDescriptor.colorAttachments[0]?.pixelFormat = colorPixelFormat
-        pipelineDescriptor.colorAttachments[0]?.isBlendingEnabled = false
-        pipelineDescriptor.depthAttachmentPixelFormat = .depth32Float
-        guard let pipelineState = try? device.makeRenderPipelineState(descriptor: pipelineDescriptor) else {
-            return nil
-        }
         self.pipelineState = pipelineState
+        self.gridPipelineState = gridPipelineState
 
         let depthDescriptor = MTLDepthStencilDescriptor()
         depthDescriptor.depthCompareFunction = .less
@@ -159,6 +153,29 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
 
         super.init()
         gridMesh = Self.makeGridMesh(device: device)
+    }
+
+    private static func makePipeline(device: MTLDevice,
+                                     library: MTLLibrary,
+                                     pixelFormat: MTLPixelFormat,
+                                     blending: Bool) -> MTLRenderPipelineState? {
+        guard let vertexFunction = library.makeFunction(name: "triomesh_vertex_main"),
+              let fragmentFunction = library.makeFunction(name: "triomesh_fragment_main") else {
+            return nil
+        }
+        let descriptor = MTLRenderPipelineDescriptor()
+        descriptor.vertexFunction = vertexFunction
+        descriptor.fragmentFunction = fragmentFunction
+        descriptor.colorAttachments[0]?.pixelFormat = pixelFormat
+        descriptor.colorAttachments[0]?.isBlendingEnabled = blending
+        if blending {
+            descriptor.colorAttachments[0]?.sourceRGBBlendFactor = .sourceAlpha
+            descriptor.colorAttachments[0]?.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            descriptor.colorAttachments[0]?.sourceAlphaBlendFactor = .sourceAlpha
+            descriptor.colorAttachments[0]?.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        }
+        descriptor.depthAttachmentPixelFormat = .depth32Float
+        return try? device.makeRenderPipelineState(descriptor: descriptor)
     }
 
     private static func makeGridMesh(device: MTLDevice) -> RenderMesh? {
@@ -203,7 +220,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
 
     /// Replaces the drawable scene. Called from the main thread; buffers already
     /// built for a primitive kind are reused.
-    func updateScene(_ objects: [RenderObjectState], selectedID: UUID?) {
+    func updateScene(_ objects: [RenderObjectState], selectedID: UUID?, viewport: ViewportSettings) {
         var items: [DrawItem] = []
         items.reserveCapacity(objects.count)
 
@@ -226,6 +243,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
             ))
         }
         drawItems = items
+        self.viewport = viewport
         lock.unlock()
     }
 
@@ -247,6 +265,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         lock.lock()
         let items = drawItems
         let grid = gridMesh
+        let settings = viewport
         lock.unlock()
 
         let drawableSize = view.drawableSize
@@ -260,17 +279,21 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         )
         let viewProjection = projection * cameraState.viewMatrix
         let cameraPosition = SIMD4<Float>(cameraState.eye.x, cameraState.eye.y, cameraState.eye.z, 1)
+        let light = SIMD4<Float>(settings.ambient, settings.keyIntensity, 0, 0)
 
-        encoder.setRenderPipelineState(pipelineState)
+        encoder.setRenderPipelineState(gridPipelineState)
         encoder.setDepthStencilState(depthState)
 
         if let grid {
+            var floor = ViewportPalette.floor
+            floor.w = settings.gridOpacity
             var uniforms = ViewportUniforms(
                 modelMatrix: matrix_identity_float4x4,
                 viewProjectionMatrix: viewProjection,
                 cameraPosition: cameraPosition,
-                baseColor: ViewportPalette.floor,
-                selection: SIMD4<Float>(repeating: 0)
+                baseColor: floor,
+                selection: SIMD4<Float>(0, 0, 1, 0),
+                light: light
             )
             encoder.setVertexBuffer(grid.vertexBuffer, offset: 0, index: 0)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 2)
@@ -284,14 +307,42 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
             )
         }
 
+        encoder.setRenderPipelineState(pipelineState)
+
         for item in items {
+            if settings.wireframe {
+                guard let edgeIndexBuffer = item.mesh.edgeIndexBuffer, item.mesh.edgeIndexCount > 0 else { continue }
+                var uniforms = ViewportUniforms(
+                    modelMatrix: item.modelMatrix,
+                    viewProjectionMatrix: viewProjection,
+                    cameraPosition: cameraPosition,
+                    baseColor: item.isSelected ? ViewportPalette.selection : item.baseColor,
+                    selection: SIMD4<Float>(0, 0, 0, 1),
+                    light: light
+                )
+                encoder.setDepthStencilState(outlineDepthState)
+                encoder.setVertexBuffer(item.mesh.vertexBuffer, offset: 0, index: 0)
+                encoder.setVertexBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 2)
+                encoder.setFragmentBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 2)
+                encoder.drawIndexedPrimitives(
+                    type: .line,
+                    indexCount: item.mesh.edgeIndexCount,
+                    indexType: .uint32,
+                    indexBuffer: edgeIndexBuffer,
+                    indexBufferOffset: 0
+                )
+                continue
+            }
+
             var uniforms = ViewportUniforms(
                 modelMatrix: item.modelMatrix,
                 viewProjectionMatrix: viewProjection,
                 cameraPosition: cameraPosition,
                 baseColor: item.baseColor,
-                selection: SIMD4<Float>(item.isSelected ? 1 : 0, 0, 0, 0)
+                selection: SIMD4<Float>(item.isSelected ? 1 : 0, 0, 0, 0),
+                light: light
             )
+            encoder.setDepthStencilState(depthState)
             encoder.setVertexBuffer(item.mesh.vertexBuffer, offset: 0, index: 0)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 2)
             encoder.setFragmentBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 2)
@@ -311,7 +362,8 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                     viewProjectionMatrix: viewProjection,
                     cameraPosition: cameraPosition,
                     baseColor: ViewportPalette.selection,
-                    selection: SIMD4<Float>(0, 0, 0, 1)
+                    selection: SIMD4<Float>(0, 0, 0, 1),
+                    light: light
                 )
                 encoder.setDepthStencilState(outlineDepthState)
                 encoder.setVertexBuffer(item.mesh.vertexBuffer, offset: 0, index: 0)
@@ -324,7 +376,6 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                     indexBuffer: edgeIndexBuffer,
                     indexBufferOffset: 0
                 )
-                encoder.setDepthStencilState(depthState)
             }
         }
     }
@@ -422,7 +473,7 @@ struct MetalViewportView: UIViewRepresentable {
         singleTap.require(toFail: doubleTap)
         view.addGestureRecognizer(singleTap)
 
-        renderer.updateScene(workspace.renderObjects, selectedID: workspace.selectedID)
+        renderer.updateScene(workspace.renderObjects, selectedID: workspace.selectedID, viewport: workspace.viewport)
         view.setNeedsDisplay()
         return view
     }
@@ -430,7 +481,7 @@ struct MetalViewportView: UIViewRepresentable {
     func updateUIView(_ view: MTKView, context: Context) {
         guard let renderer = context.coordinator.renderer else { return }
         context.coordinator.workspace = workspace
-        renderer.updateScene(workspace.renderObjects, selectedID: workspace.selectedID)
+        renderer.updateScene(workspace.renderObjects, selectedID: workspace.selectedID, viewport: workspace.viewport)
         view.setNeedsDisplay()
     }
 }

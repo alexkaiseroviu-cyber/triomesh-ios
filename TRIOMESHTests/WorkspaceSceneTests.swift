@@ -174,4 +174,66 @@ final class WorkspaceSceneTests: XCTestCase {
         XCTAssertEqual(unchanged, far.id)
         XCTAssertEqual(workspace.selectedID, far.id)
     }
+
+    func testViewportControlsUndoPersistenceAndLegacyProjects() throws {
+        let workspace = try makeWorkspace()
+        XCTAssertEqual(workspace.viewport, .studio)
+        XCTAssertFalse(workspace.viewport.wireframe)
+
+        workspace.beginContinuousEdit()
+        workspace.setGridOpacity(0.2)
+        workspace.endContinuousEdit()
+        XCTAssertEqual(workspace.viewport.gridOpacity, 0.2, accuracy: 0.0001)
+        XCTAssertEqual(workspace.viewport.preset, .studio)
+
+        workspace.applyLightingPreset(.dramatic)
+        XCTAssertEqual(workspace.viewport.preset, .dramatic)
+        XCTAssertEqual(workspace.viewport.ambient, LightingPreset.dramatic.ambient, accuracy: 0.0001)
+        XCTAssertEqual(workspace.viewport.keyIntensity, LightingPreset.dramatic.key, accuracy: 0.0001)
+        XCTAssertEqual(workspace.viewport.gridOpacity, 0.2, accuracy: 0.0001)
+
+        workspace.beginContinuousEdit()
+        workspace.setAmbient(0.4)
+        workspace.endContinuousEdit()
+        XCTAssertNil(workspace.viewport.preset)
+        XCTAssertEqual(workspace.viewport.keyIntensity, LightingPreset.dramatic.key, accuracy: 0.0001)
+
+        workspace.setWireframe(true)
+        XCTAssertTrue(workspace.viewport.wireframe)
+
+        let data = try JSONEncoder().encode(workspace.currentProject().validated())
+        let decoded = try JSONDecoder().decode(TriomeshProject.self, from: data).validated()
+        XCTAssertEqual(decoded.metadata.viewport?.wireframe, true)
+        XCTAssertEqual(decoded.metadata.viewport?.gridOpacity ?? -1, 0.2, accuracy: 0.0001)
+        XCTAssertEqual(decoded.metadata.viewport?.ambient ?? -1, 0.4, accuracy: 0.0001)
+
+        workspace.undo()
+        XCTAssertFalse(workspace.viewport.wireframe)
+        workspace.undo()
+        XCTAssertEqual(workspace.viewport.preset, .dramatic)
+        workspace.undo()
+        XCTAssertEqual(workspace.viewport.preset, .studio)
+        XCTAssertEqual(workspace.viewport.gridOpacity, 0.2, accuracy: 0.0001)
+        workspace.undo()
+        XCTAssertEqual(workspace.viewport, .studio)
+
+        let legacy = Data("""
+        {"format":"triomesh-project","version":1,"metadata":{"selectedObjectID":null},"scene":{"objects":[]}}
+        """.utf8)
+        let legacyProject = try JSONDecoder().decode(TriomeshProject.self, from: legacy).validated()
+        XCTAssertNil(legacyProject.metadata.viewport)
+
+        var invalid = ViewportSettings.studio
+        invalid.gridOpacity = 4
+        var project = TriomeshProject.empty
+        project.metadata.viewport = invalid
+        XCTAssertThrowsError(try project.validated())
+
+        workspace.setGridOpacity(0.01)
+        XCTAssertEqual(workspace.viewport.gridOpacity, 0.08, accuracy: 0.0001)
+        workspace.setGridOpacity(.nan)
+        XCTAssertEqual(workspace.viewport.gridOpacity, 0.08, accuracy: 0.0001)
+        workspace.setKeyIntensity(9)
+        XCTAssertEqual(workspace.viewport.keyIntensity, 1.5, accuracy: 0.0001)
+    }
 }

@@ -104,8 +104,107 @@ struct SceneObject: Identifiable, Codable, Equatable {
     }
 }
 
+enum LightingPreset: String, Codable, CaseIterable, Identifiable {
+    case studio
+    case soft
+    case dramatic
+    case flat
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .studio: "Studio"
+        case .soft: "Soft"
+        case .dramatic: "Dramatic"
+        case .flat: "Flat"
+        }
+    }
+
+    var ambient: Float {
+        switch self {
+        case .studio: 0.30
+        case .soft: 0.55
+        case .dramatic: 0.08
+        case .flat: 1
+        }
+    }
+
+    var key: Float {
+        switch self {
+        case .studio: 1
+        case .soft: 0.45
+        case .dramatic: 1.25
+        case .flat: 0
+        }
+    }
+}
+
+struct ViewportSettings: Codable, Equatable {
+    static let opacityRange: ClosedRange<Float> = 0.08...1
+    static let ambientRange: ClosedRange<Float> = 0...1
+    static let keyRange: ClosedRange<Float> = 0...1.5
+
+    var gridOpacity: Float
+    var ambient: Float
+    var keyIntensity: Float
+    var preset: LightingPreset?
+    var wireframe: Bool
+
+    static let studio = ViewportSettings(
+        gridOpacity: 0.55,
+        ambient: LightingPreset.studio.ambient,
+        keyIntensity: LightingPreset.studio.key,
+        preset: .studio,
+        wireframe: false
+    )
+
+    var isValid: Bool {
+        gridOpacity.isFinite && Self.opacityRange.contains(gridOpacity)
+            && ambient.isFinite && Self.ambientRange.contains(ambient)
+            && keyIntensity.isFinite && Self.keyRange.contains(keyIntensity)
+    }
+
+    func applying(_ preset: LightingPreset) -> ViewportSettings {
+        var copy = self
+        copy.preset = preset
+        copy.ambient = preset.ambient
+        copy.keyIntensity = preset.key
+        return copy
+    }
+
+    mutating func matchPreset() {
+        preset = LightingPreset.allCases.first {
+            abs($0.ambient - ambient) < 0.0001 && abs($0.key - keyIntensity) < 0.0001
+        }
+    }
+}
+
 struct ProjectMetadata: Codable {
     var selectedObjectID: UUID?
+    var viewport: ViewportSettings?
+
+    init(selectedObjectID: UUID?, viewport: ViewportSettings? = nil) {
+        self.selectedObjectID = selectedObjectID
+        self.viewport = viewport
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case selectedObjectID
+        case viewport
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        selectedObjectID = try container.decodeIfPresent(UUID.self, forKey: .selectedObjectID)
+        viewport = try container.decodeIfPresent(ViewportSettings.self, forKey: .viewport)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(selectedObjectID, forKey: .selectedObjectID)
+        try container.encodeIfPresent(viewport, forKey: .viewport)
+    }
 }
 
 struct ProjectScene: Codable {
@@ -130,10 +229,10 @@ struct TriomeshProject: Codable {
         set { metadata.selectedObjectID = newValue }
     }
 
-    init(format: String, version: Int, objects: [SceneObject], selectedObjectID: UUID?) {
+    init(format: String, version: Int, objects: [SceneObject], selectedObjectID: UUID?, viewport: ViewportSettings? = nil) {
         self.format = format
         self.version = version
-        self.metadata = ProjectMetadata(selectedObjectID: selectedObjectID)
+        self.metadata = ProjectMetadata(selectedObjectID: selectedObjectID, viewport: viewport)
         self.scene = ProjectScene(objects: objects)
     }
 
@@ -166,6 +265,9 @@ struct TriomeshProject: Codable {
                   object.scale.x <= 100, object.scale.y <= 100, object.scale.z <= 100 else {
                 throw ProjectError.invalidScene
             }
+        }
+        if let viewport = metadata.viewport, !viewport.isValid {
+            throw ProjectError.invalidScene
         }
         return self
     }
@@ -253,6 +355,7 @@ final class WorkspaceScene: ObservableObject {
     @Published private(set) var renderObjects: [RenderObjectState] = []
     @Published private(set) var cameraRevision = 0
     @Published private(set) var isEngineReady = false
+    @Published private(set) var viewport = ViewportSettings.studio
 
     private let engine = TriomeshEngine()
     private var engineObjectIDs: [UUID: UInt64] = [:]
@@ -266,6 +369,7 @@ final class WorkspaceScene: ObservableObject {
     private struct WorkspaceSnapshot {
         let objects: [SceneObject]
         let selectedID: UUID?
+        let viewport: ViewportSettings
     }
 
     private var autosaveURL: URL {
@@ -343,7 +447,7 @@ final class WorkspaceScene: ObservableObject {
 
     private func registerUndoSnapshot() {
         guard !isContinuousEdit else { return }
-        undoStack.append(WorkspaceSnapshot(objects: objects, selectedID: selectedID))
+        undoStack.append(WorkspaceSnapshot(objects: objects, selectedID: selectedID, viewport: viewport))
         if undoStack.count > 100 {
             undoStack.removeFirst(undoStack.count - 100)
         }
@@ -372,6 +476,7 @@ final class WorkspaceScene: ObservableObject {
             objects.contains(where: { $0.id == id }) ? id : nil
         } ?? objects.last?.id
         nextObjectID = objects.count + 1
+        viewport = project.metadata.viewport ?? .studio
         resetEngineMirror()
         refreshScene()
     }
@@ -381,7 +486,8 @@ final class WorkspaceScene: ObservableObject {
             format: "triomesh-project",
             version: TriomeshProject.currentVersion,
             objects: objects,
-            selectedObjectID: selectedID
+            selectedObjectID: selectedID,
+            viewport: viewport
         )
     }
 
@@ -497,6 +603,44 @@ final class WorkspaceScene: ObservableObject {
         }
     }
 
+    func setGridOpacity(_ value: Float) {
+        guard value.isFinite else { return }
+        let clamped = min(max(value, ViewportSettings.opacityRange.lowerBound), ViewportSettings.opacityRange.upperBound)
+        guard abs(clamped - viewport.gridOpacity) > 0.00001 else { return }
+        viewport.gridOpacity = clamped
+    }
+
+    func setAmbient(_ value: Float) {
+        guard value.isFinite else { return }
+        let clamped = min(max(value, ViewportSettings.ambientRange.lowerBound), ViewportSettings.ambientRange.upperBound)
+        guard abs(clamped - viewport.ambient) > 0.00001 else { return }
+        viewport.ambient = clamped
+        viewport.matchPreset()
+    }
+
+    func setKeyIntensity(_ value: Float) {
+        guard value.isFinite else { return }
+        let clamped = min(max(value, ViewportSettings.keyRange.lowerBound), ViewportSettings.keyRange.upperBound)
+        guard abs(clamped - viewport.keyIntensity) > 0.00001 else { return }
+        viewport.keyIntensity = clamped
+        viewport.matchPreset()
+    }
+
+    func applyLightingPreset(_ preset: LightingPreset) {
+        let next = viewport.applying(preset)
+        guard next != viewport else { return }
+        registerUndoSnapshot()
+        viewport = next
+        scheduleAutosave()
+    }
+
+    func setWireframe(_ enabled: Bool) {
+        guard viewport.wireframe != enabled else { return }
+        registerUndoSnapshot()
+        viewport.wireframe = enabled
+        scheduleAutosave()
+    }
+
     func beginContinuousEdit() {
         guard !isContinuousEdit else { return }
         registerUndoSnapshot()
@@ -533,19 +677,20 @@ final class WorkspaceScene: ObservableObject {
 
     func undo() {
         guard let snapshot = undoStack.popLast() else { return }
-        redoStack.append(WorkspaceSnapshot(objects: objects, selectedID: selectedID))
+        redoStack.append(WorkspaceSnapshot(objects: objects, selectedID: selectedID, viewport: viewport))
         restore(snapshot)
     }
 
     func redo() {
         guard let snapshot = redoStack.popLast() else { return }
-        undoStack.append(WorkspaceSnapshot(objects: objects, selectedID: selectedID))
+        undoStack.append(WorkspaceSnapshot(objects: objects, selectedID: selectedID, viewport: viewport))
         restore(snapshot)
     }
 
     private func restore(_ snapshot: WorkspaceSnapshot) {
         objects = snapshot.objects
         selectedID = snapshot.selectedID
+        viewport = snapshot.viewport
         nextObjectID = objects.count + 1
         resetEngineMirror()
         refreshScene()
@@ -758,7 +903,7 @@ struct ContentView: View {
             .background(StudioPalette.viewport)
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(alignment: .topLeading) {
-                Text("PERSPECTIVE")
+                Text(workspace.viewport.wireframe ? "WIREFRAME" : "SHADED")
                     .font(.system(size: 9, weight: .bold, design: .monospaced))
                     .tracking(1)
                     .foregroundStyle(StudioPalette.textSecondary)
@@ -773,11 +918,107 @@ struct ContentView: View {
                     .padding(.bottom, 12)
                     .allowsHitTesting(false)
             }
-            .frame(minHeight: 240)
+            .frame(minHeight: 168)
 
+            viewportControls
             toolbar
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var viewportControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                ForEach(LightingPreset.allCases) { preset in
+                    Button {
+                        workspace.applyLightingPreset(preset)
+                    } label: {
+                        Text(preset.title.uppercased())
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 28)
+                            .foregroundStyle(workspace.viewport.preset == preset ? StudioPalette.textPrimary : StudioPalette.textSecondary)
+                            .background(
+                                workspace.viewport.preset == preset ? StudioPalette.accent : StudioPalette.panel,
+                                in: RoundedRectangle(cornerRadius: 7)
+                            )
+                    }
+                    .accessibilityLabel("\(preset.title) lighting")
+                }
+                Button {
+                    workspace.setWireframe(!workspace.viewport.wireframe)
+                } label: {
+                    Text(workspace.viewport.wireframe ? "WIRE" : "SHADE")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .frame(width: 52, height: 28)
+                        .foregroundStyle(workspace.viewport.wireframe ? StudioPalette.textPrimary : StudioPalette.textSecondary)
+                        .background(
+                            workspace.viewport.wireframe ? StudioPalette.pressed : StudioPalette.panel,
+                            in: RoundedRectangle(cornerRadius: 7)
+                        )
+                }
+                .accessibilityLabel(workspace.viewport.wireframe ? "Wireframe on" : "Shaded")
+            }
+
+            viewportSlider(
+                title: "GRID",
+                value: workspace.viewport.gridOpacity,
+                range: ViewportSettings.opacityRange,
+                text: String(format: "%.0f", workspace.viewport.gridOpacity * 100)
+            ) { workspace.setGridOpacity($0) }
+
+            viewportSlider(
+                title: "AMBIENT",
+                value: workspace.viewport.ambient,
+                range: ViewportSettings.ambientRange,
+                text: String(format: "%.2f", workspace.viewport.ambient)
+            ) { workspace.setAmbient($0) }
+
+            viewportSlider(
+                title: "KEY",
+                value: workspace.viewport.keyIntensity,
+                range: ViewportSettings.keyRange,
+                text: String(format: "%.2f", workspace.viewport.keyIntensity)
+            ) { workspace.setKeyIntensity($0) }
+        }
+        .padding(8)
+        .background(StudioPalette.chromeBottom, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func viewportSlider(
+        title: String,
+        value: Float,
+        range: ClosedRange<Float>,
+        text: String,
+        set: @escaping (Float) -> Void
+    ) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                .foregroundStyle(StudioPalette.textSecondary)
+                .frame(width: 58, alignment: .leading)
+            Slider(
+                value: Binding(
+                    get: { Double(value) },
+                    set: { set(Float($0)) }
+                ),
+                in: Double(range.lowerBound)...Double(range.upperBound),
+                onEditingChanged: { editing in
+                    if editing {
+                        workspace.beginContinuousEdit()
+                    } else {
+                        workspace.endContinuousEdit()
+                    }
+                }
+            )
+            .tint(StudioPalette.accent)
+            Text(text)
+                .font(.system(size: 9, weight: .medium, design: .monospaced))
+                .foregroundStyle(.white)
+                .frame(width: 32, alignment: .trailing)
+                .monospacedDigit()
+        }
     }
 
     private var toolbar: some View {

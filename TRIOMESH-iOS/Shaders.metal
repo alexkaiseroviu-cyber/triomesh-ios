@@ -13,7 +13,8 @@ struct ViewportUniforms {
     float4x4 viewProjectionMatrix;
     float4 cameraPosition;
     float4 baseColor;
-    float4 selection;   // w: 1.0 renders an unlit selection edge
+    float4 selection;   // z: flat grid color, w: unlit edge
+    float4 light;       // x ambient, y key intensity
 };
 
 struct VertexOut {
@@ -50,16 +51,21 @@ fragment float4 triomesh_fragment_main(VertexOut in [[stage_in]],
         normal = -normal;
     }
 
-    const float3 keyDirection = normalize(float3(0.45, 0.8, 0.6));
-    const float diffuse = max(dot(normal, keyDirection), 0.0);
-    const float3 halfway = normalize(keyDirection + viewDirection);
-    const float specular = pow(max(dot(normal, halfway), 0.0), 48.0) * 0.35;
-    const float fill = max(dot(normal, normalize(float3(-0.55, 0.3, -0.65))), 0.0) * 0.18;
-    const float ambient = 0.30;
+    if (uniforms.selection.z > 0.5) {
+        return float4(uniforms.baseColor.rgb, uniforms.baseColor.a);
+    }
 
     if (uniforms.selection.w > 0.5) {
         return float4(uniforms.baseColor.rgb, 1.0);
     }
+
+    const float keyScale = max(uniforms.light.y, 0.0);
+    const float3 keyDirection = normalize(float3(0.45, 0.8, 0.6));
+    const float diffuse = max(dot(normal, keyDirection), 0.0) * keyScale;
+    const float3 halfway = normalize(keyDirection + viewDirection);
+    const float specular = pow(max(dot(normal, halfway), 0.0), 48.0) * 0.35 * keyScale;
+    const float fill = max(dot(normal, normalize(float3(-0.55, 0.3, -0.65))), 0.0) * 0.18 * keyScale;
+    const float ambient = clamp(uniforms.light.x, 0.0, 1.0);
 
     const float3 color = uniforms.baseColor.rgb * (ambient + diffuse + fill) + float3(specular);
     return float4(color, 1.0);

@@ -43,7 +43,8 @@ A successful simulator build is not physical-device verification or App Store re
 ## Implemented native workspace
 
 - Adaptive SwiftUI workspace for compact iPhone and regular-width iPad layouts.
-- MetalKit viewport with a custom Blinn-Phong renderer, depth testing, reference ground grid, drag-to-orbit, pinch zoom, and double-tap camera reset.
+- MetalKit viewport with a custom Blinn-Phong renderer, depth testing, reference ground grid, drag-to-orbit, pinch zoom, double-tap camera reset, and tap-to-select.
+- Viewport controls under the canvas: grid opacity, Studio / Soft / Dramatic / Flat lighting (ambient and key stay individually editable), and a shaded/wireframe toggle. Settings persist in the project, survive legacy files by falling back to Studio, and undo with the rest of the scene.
 - Native Cube, Sphere, and Cone creation, each rendered from validated engine-generated vertex/index snapshots.
 - Scene hierarchy, selection, rename, duplicate, and delete.
 - Per-object position, rotation, and scale controls.
@@ -58,7 +59,7 @@ The project document follows the repository's v1 envelope: `format`, `version`, 
 
 ## Apple platform strategy
 
-1. **Metal / MetalKit:** production viewport. Implemented: custom renderer consuming engine mesh snapshots, Blinn-Phong shading, depth testing, ground grid, selection highlight, and camera gestures. Remaining: render graph, picking, compute-based geometry operations.
+1. **Metal / MetalKit:** production viewport. Implemented: custom renderer consuming engine mesh snapshots, Blinn-Phong shading with adjustable ambient and key light, depth testing, opacity-controlled ground grid, shaded and wireframe modes, selection highlight, object picking, and camera gestures. Remaining: render graph and compute-based geometry operations.
 2. **Model I/O:** asset import/export, mesh buffer conversion, normals/tangents, and interoperability.
 3. **USD / USDZ:** durable scene interchange and Apple ecosystem export.
 4. **PencilKit and UIKit input:** Apple Pencil pressure/tilt and precision interaction where appropriate for sculpting and annotation.
