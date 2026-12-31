@@ -987,11 +987,11 @@ final class WorkspaceScene: ObservableObject {
         if let mesh = meshData(for: object) {
             var extent: Float = 0.001
             for vertex in mesh.vertices {
-                extent = max(extent, abs(vertex.x), abs(vertex.y), abs(vertex.z))
+                extent = max(extent, max(abs(vertex.x), max(abs(vertex.y), abs(vertex.z))))
             }
             radius = extent * max(object.scale.x, object.scale.y, object.scale.z)
         }
-        camera.frame(center: SIMD3(object.position.x, object.position.y, object.position.z), radius: max(radius, 0.2))
+        camera.frame(center: SIMD3(object.position.x, object.position.y, object.position.z), radius: max(radius, Float(0.2)))
         cameraRevision += 1
     }
 
@@ -1772,7 +1772,6 @@ struct ContentView: View {
                         workspace.endContinuousEdit()
                     }
                 }
-            )
             )
             .tint(StudioPalette.accent)
             Text(text)

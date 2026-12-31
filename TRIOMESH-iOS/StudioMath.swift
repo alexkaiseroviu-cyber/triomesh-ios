@@ -707,7 +707,7 @@ final class StudioCamera {
     private var azimuth: Float = 0.6
     private var elevation: Float = 0.35
     private var distance: Float = 9.5
-    private let target = SIMD3<Float>(0, 0.2, 0)
+    private var target = SIMD3<Float>(0, 0.2, 0)
 
     private let minimumElevation: Float = -1.35
     private let maximumElevation: Float = 1.35
@@ -734,6 +734,17 @@ final class StudioCamera {
         azimuth = 0.6
         elevation = 0.35
         distance = 9.5
+        target = SIMD3<Float>(0, 0.2, 0)
+    }
+
+    func frame(center: SIMD3<Float>, radius: Float) {
+        guard center.x.isFinite, center.y.isFinite, center.z.isFinite,
+              radius.isFinite, radius > 0 else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        target = center
+        let needed = radius / tan(ViewportProjection.fieldOfViewRadians * 0.5)
+        distance = min(maximumDistance, max(minimumDistance, needed * 1.35))
     }
 
     func state() -> (eye: SIMD3<Float>, viewMatrix: simd_float4x4) {
