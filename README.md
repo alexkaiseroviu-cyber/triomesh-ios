@@ -43,10 +43,17 @@ CI runs the engine tests on Ubuntu and the iOS simulator build and unit tests on
 - Bundle identifier: `com.triomesh.ios`.
 - Minimum iOS deployment target: 17.0.
 
-Build the unsigned simulator application on macOS with Xcode:
+Build the unsigned simulator application from the repository root. This needs macOS with Xcode 16.4 or later. The project sets `CODE_SIGNING_ALLOWED` to `NO`, so this build does not run on a device and does not produce an App Store archive.
 
 ```bash
-xcodebuild -project apps/ios/TRIOMESH.xcodeproj -scheme TRIOMESH -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build
+sudo xcode-select -s /Applications/Xcode.app
+xcodebuild -project TRIOMESH.xcodeproj -scheme TRIOMESH -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build
+```
+
+Run the unit tests on an available iPhone simulator:
+
+```bash
+xcodebuild -project TRIOMESH.xcodeproj -scheme TRIOMESH -sdk iphonesimulator -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 16' CODE_SIGNING_ALLOWED=NO test
 ```
 
 A successful simulator build is not physical-device verification or App Store release certification.
