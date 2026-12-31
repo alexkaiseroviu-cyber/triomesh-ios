@@ -21,13 +21,14 @@ cmake --build build/engine --parallel 2
 ctest --test-dir build/engine --output-on-failure
 ```
 
-Versioned git hooks live in `.githooks/` and call `scripts/hook-lib.sh`. Enable them once per clone:
+Versioned git hooks live in `.githooks/` and the check list lives in [`.pre-commit-config.yaml`](.pre-commit-config.yaml), managed by the [pre-commit](https://pre-commit.com) framework. Enable them once per clone:
 
 ```bash
+python3 -m pip install pre-commit
 git config core.hooksPath .githooks
 ```
 
-`pre-commit` rejects conflict markers, invalid staged JSON or property lists, and Swift calls to engine symbols the C header does not declare. It runs the engine tests when engine sources are staged. `pre-push` always runs the engine tests, and on a Mac it also builds the unsigned simulator app. Set `TRIOMESH_SKIP_XCODE=1` to push without that build. If `cmake` is not installed, the hooks compile the same tests with `g++`.
+`pre-commit` runs the pinned hooks from `pre-commit-hooks` v6.0.0 (conflict markers, JSON, YAML, large files, symlinks, case conflicts, shebangs, LF line endings) plus the local engine ABI check, property-list check, and engine tests. `pre-push` repeats the engine tests and, when Xcode is installed, builds the unsigned simulator app. Set `TRIOMESH_SKIP_XCODE=1` to skip that build. If the framework is not installed, the hook scripts fall back to the same engine checks. CI runs `pre-commit run --all-files` on Ubuntu.
 
 CI runs the engine tests on Ubuntu and the iOS simulator build and unit tests on macOS.
 

@@ -1,16 +1,18 @@
 #!/bin/sh
-# Same engine tests CI runs on Ubuntu. On a Mac with Xcode, also build the simulator app.
+# Entry point for core.hooksPath. The pre-commit framework owns the check list.
 set -eu
 cd "$(git rev-parse --show-toplevel)"
+if command -v pre-commit >/dev/null 2>&1; then
+    exec pre-commit run --hook-stage pre-push
+fi
+if python3 -c 'import pre_commit' >/dev/null 2>&1; then
+    exec python3 -m pre_commit run --hook-stage pre-push
+fi
+echo "pre-commit is not installed; running the built-in checks." >&2
+echo "Install the framework with: python3 -m pip install pre-commit" >&2
 # shellcheck disable=SC1091
 . scripts/hook-lib.sh
 echo "git hook: running engine tests before push"
 run_engine_tests
 check_engine_abi
-if [ "${TRIOMESH_SKIP_XCODE:-}" = "1" ]; then
-    exit 0
-fi
-if command -v xcodebuild >/dev/null 2>&1; then
-    echo "git hook: building the unsigned iOS simulator app"
-    xcodebuild -project TRIOMESH.xcodeproj -scheme TRIOMESH -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build
-fi
+scripts/simulator-build.sh

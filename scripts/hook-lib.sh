@@ -2,10 +2,6 @@
 # Shared checks for the versioned git hooks. Source this; do not execute it.
 set -eu
 
-repo_root() {
-    git rev-parse --show-toplevel
-}
-
 reject_conflict_markers() {
     git diff --cached --name-only --diff-filter=ACMR | while IFS= read -r path; do
         [ -n "$path" ] || continue
@@ -37,25 +33,7 @@ validate_staged_documents() {
 }
 
 check_engine_abi() {
-    python3 - <<'PY'
-import re
-import sys
-from pathlib import Path
-
-header = Path("engine/include/triomesh/engine.h").read_text()
-declared = set(re.findall(r"\b(triomesh_engine_[A-Za-z0-9_]+)\b", header))
-missing = []
-for path in Path(".").rglob("*.swift"):
-    if any(part in {".git", "build"} for part in path.parts):
-        continue
-    for name in set(re.findall(r"\b(triomesh_engine_[A-Za-z0-9_]+)\b", path.read_text())):
-        if name not in declared:
-            missing.append(f"{path}: {name}")
-if missing:
-    print("git hook: Swift calls an engine symbol the C header does not declare:", file=sys.stderr)
-    print("\n".join(missing), file=sys.stderr)
-    sys.exit(1)
-PY
+    python3 scripts/check-engine-abi.py
 }
 
 staged_engine_changes() {
@@ -63,24 +41,5 @@ staged_engine_changes() {
 }
 
 run_engine_tests() {
-    root=$(repo_root)
-    if command -v cmake >/dev/null 2>&1; then
-        cmake -S "$root/engine" -B "$root/build/engine" -DTRIOMESH_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
-        cmake --build "$root/build/engine" --parallel 2
-        ctest --test-dir "$root/build/engine" --output-on-failure
-        return
-    fi
-    if ! command -v g++ >/dev/null 2>&1; then
-        echo "git hook: install cmake or g++ to run the engine tests" >&2
-        exit 1
-    fi
-    out=$(mktemp -d)
-    trap 'rm -rf "$out"' EXIT
-    g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I "$root/engine/include" -c "$root/engine/src/engine.cpp" -o "$out/engine.o"
-    g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I "$root/engine/include" "$out/engine.o" "$root/engine/tests/engine-contract.test.cpp" -pthread -o "$out/contract"
-    g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I "$root/engine/include" "$out/engine.o" "$root/engine/tests/engine-mesh.test.cpp" -pthread -o "$out/mesh"
-    g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I "$root/engine/include" "$out/engine.o" "$root/engine/tests/engine-header-c-abi.c" -o "$out/abi"
-    "$out/contract"
-    "$out/mesh"
-    "$out/abi"
+    scripts/run-engine-tests.sh
 }
