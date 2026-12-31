@@ -102,6 +102,7 @@ jobs:
           sys.exit(f"No available {family} simulator found.")
           ')
           echo "Using $DEVICE_FAMILY simulator id: $DEVICE_ID"
+          xcrun simctl bootstatus "$DEVICE_ID" -b
           rm -rf /tmp/ui-tests.xcresult /tmp/screenshots
           mkdir -p /tmp/screenshots
           set +e
