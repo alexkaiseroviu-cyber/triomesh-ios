@@ -1,4 +1,5 @@
 import XCTest
+import simd
 @testable import TRIOMESH
 
 @MainActor
@@ -145,5 +146,32 @@ final class WorkspaceSceneTests: XCTestCase {
 
         workspace.resetCamera()
         XCTAssertEqual(workspace.cameraRevision, 1)
+    }
+
+    func testViewportPickSelectsClosestObjectAndClearsOnMiss() throws {
+        let workspace = try makeWorkspace()
+        workspace.addPrimitive(.box)
+        workspace.addPrimitive(.sphere)
+        let near = try XCTUnwrap(workspace.objects.first)
+        let far = try XCTUnwrap(workspace.objects.last)
+        workspace.setTransform(id: near.id, channel: .position, axis: 0, value: 0)
+        workspace.setTransform(id: near.id, channel: .position, axis: 1, value: 0)
+        workspace.setTransform(id: near.id, channel: .position, axis: 2, value: 2)
+        workspace.setTransform(id: far.id, channel: .position, axis: 0, value: 0)
+        workspace.setTransform(id: far.id, channel: .position, axis: 1, value: 0)
+        workspace.setTransform(id: far.id, channel: .position, axis: 2, value: 0)
+
+        let hit = workspace.pickObject(rayOrigin: SIMD3(0, 0, 6), rayDirection: SIMD3(0, 0, -1))
+        XCTAssertEqual(hit, near.id)
+        XCTAssertEqual(workspace.selectedID, near.id)
+
+        let miss = workspace.pickObject(rayOrigin: SIMD3(6, 0, 6), rayDirection: SIMD3(0, 0, -1))
+        XCTAssertNil(miss)
+        XCTAssertNil(workspace.selectedID)
+
+        workspace.select(far.id)
+        let unchanged = workspace.pickObject(rayOrigin: SIMD3(0, 0, 6), rayDirection: SIMD3(repeating: .nan))
+        XCTAssertEqual(unchanged, far.id)
+        XCTAssertEqual(workspace.selectedID, far.id)
     }
 }

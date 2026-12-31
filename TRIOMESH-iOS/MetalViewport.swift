@@ -108,7 +108,7 @@ private struct DrawItem {
 /// snapshots. Draw work runs on the MTKView render callback; scene updates are
 /// swapped in atomically under a lock.
 final class ViewportRenderer: NSObject, MTKViewDelegate {
-    let camera: StudioCamera
+    private let camera: StudioCamera
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private let pipelineState: MTLRenderPipelineState
@@ -118,10 +118,6 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
     private var drawItems: [DrawItem] = []
     private var meshCache: [PrimitiveKind: RenderMesh] = [:]
     private var gridMesh: RenderMesh?
-
-    private let fieldOfViewRadians = Float(42.0 * Double.pi / 180.0)
-    private let nearZ: Float = 0.05
-    private let farZ: Float = 500
 
     init?(device: MTLDevice, colorPixelFormat: MTLPixelFormat, camera: StudioCamera) {
         guard let commandQueue = device.makeCommandQueue(),
@@ -189,6 +185,22 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         return RenderMesh(device: device, mesh: EngineMeshData(vertices: vertices, indices: indices))
     }
 
+    func cameraState() -> (eye: SIMD3<Float>, viewMatrix: simd_float4x4) {
+        camera.state()
+    }
+
+    func orbit(dxPixels: Float, dyPixels: Float) {
+        camera.orbit(dxPixels: dxPixels, dyPixels: dyPixels)
+    }
+
+    func zoom(byScale scale: Float) {
+        camera.zoom(byScale: scale)
+    }
+
+    func resetCamera() {
+        camera.reset()
+    }
+
     /// Replaces the drawable scene. Called from the main thread; buffers already
     /// built for a primitive kind are reused.
     func updateScene(_ objects: [RenderObjectState], selectedID: UUID?) {
@@ -241,10 +253,10 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         let aspect = drawableSize.height > 0 ? Float(drawableSize.width / drawableSize.height) : 1
         let cameraState = camera.state()
         let projection = StudioMath.perspectiveProjection(
-            fovYRadians: fieldOfViewRadians,
+            fovYRadians: ViewportProjection.fieldOfViewRadians,
             aspect: aspect,
-            nearZ: nearZ,
-            farZ: farZ
+            nearZ: ViewportProjection.nearZ,
+            farZ: ViewportProjection.farZ
         )
         let viewProjection = projection * cameraState.viewMatrix
         let cameraPosition = SIMD4<Float>(cameraState.eye.x, cameraState.eye.y, cameraState.eye.z, 1)
@@ -320,25 +332,47 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
 
 final class ViewportCoordinator: NSObject {
     var renderer: ViewportRenderer?
+    weak var workspace: WorkspaceScene?
 
     @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
         guard let renderer, let view = gesture.view else { return }
         let translation = gesture.translation(in: view)
-        renderer.camera.orbit(dxPixels: Float(translation.x), dyPixels: Float(translation.y))
+        renderer.orbit(dxPixels: Float(translation.x), dyPixels: Float(translation.y))
         gesture.setTranslation(.zero, in: view)
         view.setNeedsDisplay()
     }
 
     @objc func handlePinch(_ gesture: UIPinchGestureRecognizer) {
         guard let renderer, let view = gesture.view else { return }
-        renderer.camera.zoom(byScale: Float(gesture.scale))
+        renderer.zoom(byScale: Float(gesture.scale))
         gesture.scale = 1
         view.setNeedsDisplay()
     }
 
     @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
         guard let renderer, let view = gesture.view else { return }
-        renderer.camera.reset()
+        renderer.resetCamera()
+        view.setNeedsDisplay()
+    }
+
+    @objc func handleSingleTap(_ gesture: UITapGestureRecognizer) {
+        guard let renderer, let view = gesture.view, let workspace else { return }
+        let size = view.bounds.size
+        guard size.width > 0, size.height > 0 else { return }
+        let location = gesture.location(in: view)
+        let ndcX = Float((location.x / size.width) * 2 - 1)
+        let ndcY = Float(1 - (location.y / size.height) * 2)
+        let cameraState = renderer.cameraState()
+        guard let ray = ViewportPicking.viewportRay(
+            ndcX: ndcX,
+            ndcY: ndcY,
+            aspect: Float(size.width / size.height),
+            eye: cameraState.eye,
+            viewMatrix: cameraState.viewMatrix
+        ) else {
+            return
+        }
+        workspace.pickObject(rayOrigin: ray.origin, rayDirection: ray.direction)
         view.setNeedsDisplay()
     }
 }
@@ -348,7 +382,9 @@ struct MetalViewportView: UIViewRepresentable {
     @ObservedObject var workspace: WorkspaceScene
 
     func makeCoordinator() -> ViewportCoordinator {
-        ViewportCoordinator()
+        let coordinator = ViewportCoordinator()
+        coordinator.workspace = workspace
+        return coordinator
     }
 
     func makeUIView(context: Context) -> MTKView {
@@ -380,6 +416,11 @@ struct MetalViewportView: UIViewRepresentable {
         doubleTap.numberOfTapsRequired = 2
         view.addGestureRecognizer(doubleTap)
 
+        let singleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(ViewportCoordinator.handleSingleTap(_:)))
+        singleTap.numberOfTapsRequired = 1
+        singleTap.require(toFail: doubleTap)
+        view.addGestureRecognizer(singleTap)
+
         renderer.updateScene(workspace.renderObjects, selectedID: workspace.selectedID)
         view.setNeedsDisplay()
         return view
@@ -387,6 +428,7 @@ struct MetalViewportView: UIViewRepresentable {
 
     func updateUIView(_ view: MTKView, context: Context) {
         guard let renderer = context.coordinator.renderer else { return }
+        context.coordinator.workspace = workspace
         renderer.updateScene(workspace.renderObjects, selectedID: workspace.selectedID)
         view.setNeedsDisplay()
     }
