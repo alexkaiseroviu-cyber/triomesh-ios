@@ -1469,11 +1469,13 @@ struct ContentView: View {
             handleOpenURL(url)
         }
         .sheet(isPresented: $inspectorPresented) {
-            inspector
-                .padding(14)
-                .background(StudioPalette.chromeTop.ignoresSafeArea())
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+            ScrollView(.vertical, showsIndicators: true) {
+                inspector
+                    .padding(14)
+            }
+            .background(StudioPalette.chromeTop.ignoresSafeArea())
+            .presentationDetents([.large, .medium])
+            .presentationDragIndicator(.visible)
         }
         .fileImporter(
             isPresented: $isImporting,

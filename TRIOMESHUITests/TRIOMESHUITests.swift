@@ -115,12 +115,18 @@ final class TRIOMESHUITests: XCTestCase {
 
         let duplicateButton = app.buttons["triomesh.action.duplicate"]
         XCTAssertTrue(duplicateButton.waitForExistence(timeout: 8), "Duplicate button should be accessible in Inspector")
+        if !duplicateButton.isHittable {
+            app.swipeUp()
+        }
         attachScreenshot(named: "04-inspector")
 
         duplicateButton.tap()
 
         let deleteButton = app.buttons["triomesh.action.delete"]
         XCTAssertTrue(deleteButton.exists, "Delete button should be accessible in Inspector")
+        if !deleteButton.isHittable {
+            app.swipeUp()
+        }
         deleteButton.tap()
 
         // Dismiss sheet if we opened it on compact iPhone

@@ -86,7 +86,9 @@ final class WorkspaceSceneTests: XCTestCase {
         XCTAssertEqual(ViewportPalette.axisX.x, 206.0 / 255.0, accuracy: 0.0001)
         XCTAssertEqual(ViewportPalette.axisY.y, 188.0 / 255.0, accuracy: 0.0001)
         XCTAssertEqual(ViewportPalette.axisZ.z, 183.0 / 255.0, accuracy: 0.0001)
-        XCTAssertEqual(ViewportPalette.activeTransform.x, 223.0 / 255.0, accuracy: 0.0001)
+        XCTAssertEqual(ViewportPalette.activeTransform.x, 214.0 / 255.0, accuracy: 0.0001)
+        XCTAssertEqual(ViewportPalette.activeTransform.y, 220.0 / 255.0, accuracy: 0.0001)
+        XCTAssertEqual(ViewportPalette.activeTransform.z, 228.0 / 255.0, accuracy: 0.0001)
         XCTAssertEqual(ViewportPalette.measurement.z, 235.0 / 255.0, accuracy: 0.0001)
     }
 
