@@ -272,8 +272,8 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
             checksum = checksum &* 16777619 &+ index
         }
         if let vertex = object.mesh.vertices.first {
-            checksum = checksum &+ UInt32(bitPattern: vertex.x.bitPattern)
-            checksum = checksum &+ UInt32(bitPattern: vertex.z.bitPattern)
+            checksum = checksum &+ vertex.x.bitPattern
+            checksum = checksum &+ vertex.z.bitPattern
         }
         return "\(object.id.uuidString)-\(object.mesh.vertices.count)-\(object.mesh.indices.count)-\(checksum)"
     }
