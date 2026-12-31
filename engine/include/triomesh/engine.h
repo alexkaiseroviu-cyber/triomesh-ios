@@ -99,6 +99,48 @@ triomesh_status triomesh_engine_get_primitive_buffers(
 );
 void triomesh_engine_release_mesh_buffers(triomesh_mesh_buffers *buffers);
 
+/* Topology edits allocate a new snapshot. The caller releases it once. */
+triomesh_status triomesh_engine_bevel_edge(
+    triomesh_engine_handle *engine,
+    const triomesh_vertex *vertices,
+    uint32_t vertex_count,
+    const uint32_t *indices,
+    uint32_t index_count,
+    uint32_t edge_start,
+    uint32_t edge_end,
+    float amount,
+    triomesh_mesh_buffers *out_buffers
+);
+triomesh_status triomesh_engine_move_vertex(
+    triomesh_engine_handle *engine,
+    const triomesh_vertex *vertices,
+    uint32_t vertex_count,
+    const uint32_t *indices,
+    uint32_t index_count,
+    uint32_t vertex_index,
+    float x,
+    float y,
+    float z,
+    triomesh_mesh_buffers *out_buffers
+);
+triomesh_status triomesh_engine_smooth_mesh(
+    triomesh_engine_handle *engine,
+    const triomesh_vertex *vertices,
+    uint32_t vertex_count,
+    const uint32_t *indices,
+    uint32_t index_count,
+    triomesh_mesh_buffers *out_buffers
+);
+triomesh_status triomesh_engine_inflate_mesh(
+    triomesh_engine_handle *engine,
+    const triomesh_vertex *vertices,
+    uint32_t vertex_count,
+    const uint32_t *indices,
+    uint32_t index_count,
+    float distance,
+    triomesh_mesh_buffers *out_buffers
+);
+
 #ifdef __cplusplus
 }
 #endif

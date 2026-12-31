@@ -21,6 +21,17 @@ cmake --build build/engine --parallel 2
 ctest --test-dir build/engine --output-on-failure
 ```
 
+Versioned git hooks live in `.githooks/` and the check list lives in [`.pre-commit-config.yaml`](.pre-commit-config.yaml). The preferred runner is [prek](https://github.com/j178/prek), a single-binary drop-in for the pre-commit framework. The original `pre-commit` command still works because it reads the same file. Enable them once per clone:
+
+```bash
+python3 -m pip install prek
+git config core.hooksPath .githooks
+```
+
+`pre-commit` runs the pinned hooks from `pre-commit-hooks` v6.0.0 (conflict markers, JSON, YAML, large files, symlinks, case conflicts, shebangs, LF line endings) plus the local engine ABI check, property-list check, and engine tests. `pre-push` repeats the engine tests and, when Xcode is installed, builds the unsigned simulator app. Set `TRIOMESH_SKIP_XCODE=1` to skip that build. If neither runner is installed, the hook scripts fall back to the same engine checks. CI runs `prek run --all-files` on Ubuntu.
+
+Lefthook 2.3.3 and hk 2.4.0 can run the local engine scripts, but they need a second config, so they are not the committed setup.
+
 CI runs the engine tests on Ubuntu and the iOS simulator build and unit tests on macOS.
 
 **Independent native Apple application.** This is a standalone Xcode application project, not an Expo wrapper.
@@ -32,10 +43,17 @@ CI runs the engine tests on Ubuntu and the iOS simulator build and unit tests on
 - Bundle identifier: `com.triomesh.ios`.
 - Minimum iOS deployment target: 17.0.
 
-Build the unsigned simulator application on macOS with Xcode:
+Build the unsigned simulator application from the repository root. This needs macOS with Xcode 16.4 or later. The project sets `CODE_SIGNING_ALLOWED` to `NO`, so this build does not run on a device and does not produce an App Store archive.
 
 ```bash
-xcodebuild -project apps/ios/TRIOMESH.xcodeproj -scheme TRIOMESH -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build
+sudo xcode-select -s /Applications/Xcode.app
+xcodebuild -project TRIOMESH.xcodeproj -scheme TRIOMESH -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build
+```
+
+Run the unit tests on an available iPhone simulator:
+
+```bash
+xcodebuild -project TRIOMESH.xcodeproj -scheme TRIOMESH -sdk iphonesimulator -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 16' CODE_SIGNING_ALLOWED=NO test
 ```
 
 A successful simulator build is not physical-device verification or App Store release certification.
@@ -43,7 +61,11 @@ A successful simulator build is not physical-device verification or App Store re
 ## Implemented native workspace
 
 - Adaptive SwiftUI workspace for compact iPhone and regular-width iPad layouts.
-- MetalKit viewport with a custom Blinn-Phong renderer, depth testing, reference ground grid, drag-to-orbit, pinch zoom, and double-tap camera reset.
+- MetalKit viewport with a custom Blinn-Phong renderer, depth testing, reference ground grid, drag-to-orbit, pinch zoom, double-tap camera reset, and tap-to-select.
+- Per-object material color, roughness, and metallic, with a material CSV export.
+- Object or face selection. Face tools extrude, inset, bevel, and subdivide the selected face or the whole mesh, with undo.
+- OBJ import and export.
+- Viewport backgrounds Ink, Graphite, and Paper, plus grid snap and frame-selection.
 - Native Cube, Sphere, and Cone creation, each rendered from validated engine-generated vertex/index snapshots.
 - Scene hierarchy, selection, rename, duplicate, and delete.
 - Per-object position, rotation, and scale controls.
@@ -58,7 +80,7 @@ The project document follows the repository's v1 envelope: `format`, `version`, 
 
 ## Apple platform strategy
 
-1. **Metal / MetalKit:** production viewport. Implemented: custom renderer consuming engine mesh snapshots, Blinn-Phong shading, depth testing, ground grid, selection highlight, and camera gestures. Remaining: render graph, picking, compute-based geometry operations.
+1. **Metal / MetalKit:** production viewport. Implemented: custom renderer consuming engine mesh snapshots, Blinn-Phong shading with adjustable ambient and key light, depth testing, opacity-controlled ground grid, shaded and wireframe modes, selection highlight, object picking, and camera gestures. Remaining: render graph and compute-based geometry operations.
 2. **Model I/O:** asset import/export, mesh buffer conversion, normals/tangents, and interoperability.
 3. **USD / USDZ:** durable scene interchange and Apple ecosystem export.
 4. **PencilKit and UIKit input:** Apple Pencil pressure/tilt and precision interaction where appropriate for sculpting and annotation.
@@ -68,7 +90,10 @@ The native geometry engine owns mesh geometry truth; the Metal renderer consumes
 
 ## Remaining iOS work
 
-- Vertex/edge/face picking in the Metal viewport and renderer-level selection interaction.
+- Vertex and edge picking, with an engine-side bevel on the selected edge. Vertex coordinates can be dragged, and Smooth and Inflate run in the C++ engine.
+- Sculpt mode turns a drag into a grab brush. Apple Pencil pressure and tilt change the strength; a finger uses a fixed pressure.
+- USDZ export, an AR preview on devices with world tracking, a project browser, and a local asset library.
+- App Store signing still needs an Apple Developer team. The app declares camera use for AR and that it uses no non-exempt encryption.
 - Deterministic modeling operations and transactional undo inside the native engine.
 - Implement vertex/edge/face selection, transforms, extrusion, inset, bevel, subdivision, and transactional undo/redo.
 - Add Model I/O import/export and USD/USDZ round-trip fixtures.

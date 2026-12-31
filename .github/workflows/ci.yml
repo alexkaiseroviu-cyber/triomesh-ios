@@ -19,6 +19,13 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install prek
+        run: python3 -m pip install prek
+      - name: Run pre-commit hooks with prek
+        run: prek run --all-files
       - name: Configure native engine
         run: cmake -S engine -B build/engine -DTRIOMESH_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
       - name: Build native engine

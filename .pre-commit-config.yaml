@@ -1,0 +1,52 @@
+# https://pre-commit.com — pinned hooks shared by every clone and by CI.
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit]
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-merge-conflict
+      - id: check-json
+      - id: check-yaml
+      - id: check-added-large-files
+        args: ["--maxkb=1024"]
+      - id: check-symlinks
+      - id: check-case-conflict
+      - id: check-executables-have-shebangs
+      - id: check-shebang-scripts-are-executable
+      - id: mixed-line-ending
+        args: ["--fix=lf"]
+  - repo: local
+    hooks:
+      - id: plist
+        name: property lists parse
+        entry: python3 scripts/check-plist.py
+        language: system
+        files: \.plist$
+      - id: engine-abi
+        name: engine C ABI matches Swift
+        entry: python3 scripts/check-engine-abi.py
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-commit, pre-push]
+      - id: engine-tests
+        name: native engine tests
+        entry: scripts/run-engine-tests.sh
+        language: system
+        pass_filenames: false
+        files: ^engine/
+      - id: engine-tests-before-push
+        name: native engine tests
+        entry: scripts/run-engine-tests.sh
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+      - id: simulator-build
+        name: unsigned iOS simulator build
+        entry: scripts/simulator-build.sh
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
