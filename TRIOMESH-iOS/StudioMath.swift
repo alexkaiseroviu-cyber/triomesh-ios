@@ -387,6 +387,70 @@ enum MeshEditing {
         return closest
     }
 
+    static func closestVertex(mesh: EngineMeshData, model: simd_float4x4, ray: ViewportRay) -> (index: Int, distance: Float)? {
+        var closest: (index: Int, distance: Float, radial: Float)?
+        for index in mesh.vertices.indices {
+            let vertex = mesh.vertices[index]
+            let world = model * SIMD4<Float>(vertex.x, vertex.y, vertex.z, 1)
+            let point = SIMD3<Float>(world.x, world.y, world.z)
+            let along = simd_dot(point - ray.origin, ray.direction)
+            guard along > 0.02 else { continue }
+            let radial = simd_length(point - (ray.origin + ray.direction * along))
+            guard radial < max(0.08, along * 0.03) else { continue }
+            if closest == nil || radial < closest!.radial {
+                closest = (index, along, radial)
+            }
+        }
+        return closest.map { (index: $0.index, distance: $0.distance) }
+    }
+
+    static func closestEdge(mesh: EngineMeshData, model: simd_float4x4, ray: ViewportRay) -> (start: Int, end: Int, distance: Float)? {
+        var closest: (start: Int, end: Int, distance: Float, radial: Float)?
+        let triangleCount = mesh.indices.count / 3
+        var seen = Set<UInt64>()
+        for triangle in 0..<triangleCount {
+            let corners = [mesh.indices[triangle * 3], mesh.indices[triangle * 3 + 1], mesh.indices[triangle * 3 + 2]]
+            for edge in 0..<3 {
+                let start = Int(corners[edge])
+                let end = Int(corners[(edge + 1) % 3])
+                let key = (UInt64(min(start, end)) << 32) | UInt64(max(start, end))
+                guard seen.insert(key).inserted else { continue }
+                let a4 = model * SIMD4<Float>(mesh.vertices[start].x, mesh.vertices[start].y, mesh.vertices[start].z, 1)
+                let b4 = model * SIMD4<Float>(mesh.vertices[end].x, mesh.vertices[end].y, mesh.vertices[end].z, 1)
+                guard let hit = raySegment(ray, SIMD3(a4.x, a4.y, a4.z), SIMD3(b4.x, b4.y, b4.z)) else { continue }
+                if closest == nil || hit.radial < closest!.radial {
+                    closest = (start, end, hit.distance, hit.radial)
+                }
+            }
+        }
+        return closest.map { (start: $0.start, end: $0.end, distance: $0.distance) }
+    }
+
+    private static func raySegment(_ ray: ViewportRay, _ a: SIMD3<Float>, _ b: SIMD3<Float>) -> (distance: Float, radial: Float)? {
+        let segment = b - a
+        let lengthSquared = simd_dot(segment, segment)
+        guard lengthSquared > 0.0000001 else { return nil }
+        let originOffset = ray.origin - a
+        let bDot = simd_dot(ray.direction, segment)
+        let cDot = simd_dot(segment, segment)
+        let dDot = simd_dot(ray.direction, originOffset)
+        let eDot = simd_dot(segment, originOffset)
+        let denominator = cDot - bDot * bDot
+        var segmentT: Float
+        if abs(denominator) < 0.0000001 {
+            segmentT = eDot / cDot
+        } else {
+            segmentT = (eDot - bDot * dDot) / denominator
+        }
+        segmentT = min(max(segmentT, 0), 1)
+        let point = a + segment * segmentT
+        let along = simd_dot(ray.direction, point - ray.origin)
+        guard along > 0.02 else { return nil }
+        let radial = simd_length(point - (ray.origin + ray.direction * along))
+        guard radial < max(0.08, along * 0.035) else { return nil }
+        return (along, radial)
+    }
+
     static func faceGroup(mesh: EngineMeshData, triangle: Int) -> [Int] {
         let triangleCount = mesh.indices.count / 3
         guard triangle >= 0, triangle < triangleCount, let seedNormal = triangleNormal(mesh, triangle) else { return [] }

@@ -22,6 +22,7 @@ struct RenderObjectState: Identifiable {
     var surface: SIMD4<Float>
     var mesh: EngineMeshData
     var highlightIndices: [UInt32]
+    var highlightLines: [UInt32]
 }
 
 /// Layout mirror of `ViewportUniforms` in Shaders.metal.
@@ -109,6 +110,8 @@ private struct DrawItem {
     var mesh: RenderMesh
     var highlightBuffer: MTLBuffer?
     var highlightCount: Int
+    var lineBuffer: MTLBuffer?
+    var lineCount: Int
 }
 
 /// MetalKit renderer. Owns the GPU pipeline; consumes engine-generated mesh
@@ -251,6 +254,15 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                     length: highlightCount * MemoryLayout<UInt32>.stride
                 )
             }
+            var lineBuffer: MTLBuffer?
+            var lineCount = 0
+            if object.highlightLines.count >= 2 {
+                lineCount = object.highlightLines.count
+                lineBuffer = device.makeBuffer(
+                    bytes: object.highlightLines,
+                    length: lineCount * MemoryLayout<UInt32>.stride
+                )
+            }
             items.append(DrawItem(
                 modelMatrix: object.modelMatrix,
                 baseColor: object.color,
@@ -258,7 +270,9 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                 surface: object.surface,
                 mesh: mesh,
                 highlightBuffer: highlightBuffer,
-                highlightCount: highlightCount
+                highlightCount: highlightCount,
+                lineBuffer: lineBuffer,
+                lineCount: lineCount
             ))
         }
         drawItems = items
@@ -435,7 +449,56 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                     indexBufferOffset: 0
                 )
             }
+
+            if let lineBuffer = item.lineBuffer, item.lineCount >= 2 {
+                var lineUniforms = ViewportUniforms(
+                    modelMatrix: item.modelMatrix,
+                    viewProjectionMatrix: viewProjection,
+                    cameraPosition: cameraPosition,
+                    baseColor: ViewportPalette.selection,
+                    selection: SIMD4<Float>(0, 0, 0, 1),
+                    light: light,
+                    surface: item.surface
+                )
+                encoder.setDepthStencilState(outlineDepthState)
+                encoder.setVertexBuffer(item.mesh.vertexBuffer, offset: 0, index: 0)
+                encoder.setVertexBytes(&lineUniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 2)
+                encoder.setFragmentBytes(&lineUniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 2)
+                encoder.drawIndexedPrimitives(
+                    type: .line,
+                    indexCount: item.lineCount,
+                    indexType: .uint32,
+                    indexBuffer: lineBuffer,
+                    indexBufferOffset: 0
+                )
+            }
         }
+    }
+}
+
+final class ViewportPanGesture: UIPanGestureRecognizer {
+    private(set) var pressure: Float = 0.65
+    private(set) var altitude: Float = .pi / 2
+
+    private func update(_ touches: Set<UITouch>) {
+        guard let touch = touches.first else { return }
+        if touch.type == .pencil, touch.maximumPossibleForce > 0 {
+            pressure = Float(touch.force / touch.maximumPossibleForce)
+            altitude = Float(touch.altitudeAngle)
+        } else {
+            pressure = 0.65
+            altitude = .pi / 2
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        update(touches)
+        super.touchesBegan(touches, with: event)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        update(touches)
+        super.touchesMoved(touches, with: event)
     }
 }
 
@@ -443,10 +506,45 @@ final class ViewportCoordinator: NSObject {
     var renderer: ViewportRenderer?
     weak var workspace: WorkspaceScene?
 
+    @MainActor
     @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
         guard let renderer, let view = gesture.view else { return }
         let translation = gesture.translation(in: view)
-        renderer.orbit(dxPixels: Float(translation.x), dyPixels: Float(translation.y))
+        if let workspace, workspace.sculptEnabled, workspace.selectedObject != nil, let selectedView = view as? MTKView {
+            if gesture.state == .began {
+                workspace.beginContinuousEdit()
+            }
+            let size = selectedView.bounds.size
+            if size.width > 0, size.height > 0 {
+                let location = gesture.location(in: selectedView)
+                let ndcX = Float((location.x / size.width) * 2 - 1)
+                let ndcY = Float(1 - (location.y / size.height) * 2)
+                let cameraState = renderer.cameraState()
+                let aspect = Float(size.width / size.height)
+                if let ray = ViewportPicking.viewportRay(
+                    ndcX: ndcX,
+                    ndcY: ndcY,
+                    aspect: aspect,
+                    eye: cameraState.eye,
+                    viewMatrix: cameraState.viewMatrix
+                ) {
+                    let stroke = gesture as? ViewportPanGesture
+                    workspace.sculptStroke(
+                        rayOrigin: ray.origin,
+                        rayDirection: ray.direction,
+                        dx: Float(translation.x),
+                        dy: Float(-translation.y),
+                        pressure: stroke?.pressure ?? 0.65,
+                        altitude: stroke?.altitude ?? .pi / 2
+                    )
+                }
+            }
+            if gesture.state == .ended || gesture.state == .cancelled {
+                workspace.endContinuousEdit()
+            }
+        } else {
+            renderer.orbit(dxPixels: Float(translation.x), dyPixels: Float(translation.y))
+        }
         gesture.setTranslation(.zero, in: view)
         view.setNeedsDisplay()
     }
@@ -523,7 +621,7 @@ struct MetalViewportView: UIViewRepresentable {
         context.coordinator.renderer = renderer
         view.delegate = renderer
 
-        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(ViewportCoordinator.handlePan(_:)))
+        let pan = ViewportPanGesture(target: context.coordinator, action: #selector(ViewportCoordinator.handlePan(_:)))
         view.addGestureRecognizer(pan)
         let pinch = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(ViewportCoordinator.handlePinch(_:)))
         view.addGestureRecognizer(pinch)

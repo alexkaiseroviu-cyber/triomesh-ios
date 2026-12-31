@@ -72,7 +72,10 @@ The native geometry engine owns mesh geometry truth; the Metal renderer consumes
 
 ## Remaining iOS work
 
-- Vertex and edge component picking, edge-level bevel, and editable topology inside the C++ engine are still remaining. Face selection, extrude, inset, bevel, and triangle subdivision run on the Swift mesh copy.
+- Vertex and edge picking, with an engine-side bevel on the selected edge. Vertex coordinates can be dragged, and Smooth and Inflate run in the C++ engine.
+- Sculpt mode turns a drag into a grab brush. Apple Pencil pressure and tilt change the strength; a finger uses a fixed pressure.
+- USDZ export, an AR preview on devices with world tracking, a project browser, and a local asset library.
+- App Store signing still needs an Apple Developer team. The app declares camera use for AR and that it uses no non-exempt encryption.
 - Deterministic modeling operations and transactional undo inside the native engine.
 - Implement vertex/edge/face selection, transforms, extrusion, inset, bevel, subdivision, and transactional undo/redo.
 - Add Model I/O import/export and USD/USDZ round-trip fixtures.

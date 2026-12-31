@@ -226,5 +226,10 @@ final class StudioMathTests: XCTestCase {
         ])
         XCTAssertTrue(csv.contains("\"Red, Panel\""))
         XCTAssertTrue(csv.contains("1.0000,0.0000,0.0000,0.2000,1.0000,box"))
+
+        let vertex = try XCTUnwrap(MeshEditing.closestVertex(mesh: mesh, model: matrix_identity_float4x4, ray: ViewportRay(origin: SIMD3(0.04, 0.04, 2), direction: SIMD3(0, 0, -1))))
+        XCTAssertEqual(vertex.index, 0)
+        let edge = try XCTUnwrap(MeshEditing.closestEdge(mesh: mesh, model: matrix_identity_float4x4, ray: ViewportRay(origin: SIMD3(0.5, -0.03, 2), direction: SIMD3(0, 0, -1))))
+        XCTAssertEqual(Set([edge.start, edge.end]), Set([0, 1]))
     }
 }

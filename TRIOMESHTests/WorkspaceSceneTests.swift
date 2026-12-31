@@ -294,4 +294,26 @@ final class WorkspaceSceneTests: XCTestCase {
         XCTAssertEqual(legacyProject.objects.first?.material, .titanium)
         XCTAssertNil(legacyProject.objects.first?.mesh)
     }
+
+    func testEdgePickAndEngineBevel() throws {
+        let workspace = try makeWorkspace()
+        try workspace.importOBJ("""
+        v 0 0 0
+        v 1 0 0
+        v 0.5 0.5 0.4
+        v 0.5 -0.5 0.4
+        f 1 2 3
+        f 1 2 4
+        """)
+        workspace.setSelectionTarget(.edge)
+        let picked = workspace.pickObject(rayOrigin: SIMD3(0.5, 0.02, 2), rayDirection: SIMD3(0, 0, -1))
+        XCTAssertNotNil(picked)
+        XCTAssertNotNil(workspace.selectedEdge)
+        let before = try XCTUnwrap(workspace.objects.last?.mesh?.xyzn.count)
+        workspace.bevelSelectedEdge()
+        let after = try XCTUnwrap(workspace.objects.last?.mesh?.xyzn.count)
+        XCTAssertGreaterThan(after, before)
+        workspace.undo()
+        XCTAssertEqual(workspace.objects.last?.mesh?.xyzn.count, before)
+    }
 }

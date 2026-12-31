@@ -128,4 +128,57 @@ final class TriomeshEngine {
         let indices = Array(UnsafeBufferPointer(start: indexPointer, count: Int(copied.index_count)))
         return EngineMeshData(vertices: vertices, indices: indices)
     }
+
+    func bevelEdge(_ mesh: EngineMeshData, start: Int, end: Int, amount: Float) -> EngineMeshData? {
+        guard let handle else { return nil }
+        return edit(mesh) { vertices, indices, buffers in
+            triomesh_engine_bevel_edge(
+                handle, vertices, UInt32(mesh.vertices.count), indices, UInt32(mesh.indices.count),
+                UInt32(start), UInt32(end), amount, buffers
+            )
+        }
+    }
+
+    func moveVertex(_ mesh: EngineMeshData, index: Int, to position: SIMD3<Float>) -> EngineMeshData? {
+        guard let handle else { return nil }
+        return edit(mesh) { vertices, indices, buffers in
+            triomesh_engine_move_vertex(
+                handle, vertices, UInt32(mesh.vertices.count), indices, UInt32(mesh.indices.count),
+                UInt32(index), position.x, position.y, position.z, buffers
+            )
+        }
+    }
+
+    func smooth(_ mesh: EngineMeshData) -> EngineMeshData? {
+        guard let handle else { return nil }
+        return edit(mesh) { vertices, indices, buffers in
+            triomesh_engine_smooth_mesh(
+                handle, vertices, UInt32(mesh.vertices.count), indices, UInt32(mesh.indices.count), buffers
+            )
+        }
+    }
+
+    func inflate(_ mesh: EngineMeshData, distance: Float) -> EngineMeshData? {
+        guard let handle else { return nil }
+        return edit(mesh) { vertices, indices, buffers in
+            triomesh_engine_inflate_mesh(
+                handle, vertices, UInt32(mesh.vertices.count), indices, UInt32(mesh.indices.count), distance, buffers
+            )
+        }
+    }
+
+    private func edit(
+        _ mesh: EngineMeshData,
+        _ operation: (UnsafePointer<triomesh_vertex>?, UnsafePointer<UInt32>?, UnsafeMutablePointer<triomesh_mesh_buffers>) -> triomesh_status
+    ) -> EngineMeshData? {
+        guard let handle else { return nil }
+        var buffers = triomesh_mesh_buffers()
+        let status = mesh.vertices.withUnsafeBufferPointer { vertices in
+            mesh.indices.withUnsafeBufferPointer { indices in
+                operation(vertices.baseAddress, indices.baseAddress, &buffers)
+            }
+        }
+        guard status == TRIOMESH_STATUS_OK else { return nil }
+        return copyBuffers(buffers)
+    }
 }

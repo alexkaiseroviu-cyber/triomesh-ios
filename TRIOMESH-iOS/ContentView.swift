@@ -2,6 +2,9 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 import simd
+import ModelIO
+import ARKit
+import SceneKit
 
 private enum StudioPalette {
     static let chromeTop = Color(red: 161.0 / 255.0, green: 161.0 / 255.0, blue: 169.0 / 255.0)
@@ -257,9 +260,37 @@ enum ViewportBackground: String, Codable, CaseIterable, Identifiable {
 enum SelectionTarget: String, CaseIterable, Identifiable {
     case object
     case face
+    case edge
+    case vertex
 
     var id: String { rawValue }
-    var title: String { rawValue.uppercased() }
+
+    var title: String {
+        switch self {
+        case .object: "OBJ"
+        case .face: "FACE"
+        case .edge: "EDGE"
+        case .vertex: "VERT"
+        }
+    }
+}
+
+struct MeshEdge: Equatable {
+    var start: Int
+    var end: Int
+}
+
+struct CatalogEntry: Identifiable, Equatable {
+    var id: String { url.path }
+    var name: String
+    var url: URL
+}
+
+struct StoredAsset: Codable {
+    var name: String
+    var kind: PrimitiveKind
+    var material: ObjectMaterial
+    var mesh: StoredMesh
 }
 
 enum MaterialChannel: String, CaseIterable, Identifiable {
@@ -532,6 +563,9 @@ final class WorkspaceScene: ObservableObject {
     @Published private(set) var viewport = ViewportSettings.studio
     @Published private(set) var selectionTarget: SelectionTarget = .object
     @Published private(set) var selectedTriangles: [Int] = []
+    @Published private(set) var selectedVertex: Int?
+    @Published private(set) var selectedEdge: MeshEdge?
+    @Published private(set) var sculptEnabled = false
 
     private let engine = TriomeshEngine()
     private var engineObjectIDs: [UUID: UInt64] = [:]
@@ -547,6 +581,8 @@ final class WorkspaceScene: ObservableObject {
         let selectedID: UUID?
         let viewport: ViewportSettings
         let selectedTriangles: [Int]
+        let selectedVertex: Int?
+        let selectedEdge: MeshEdge?
     }
 
     private var autosaveURL: URL {
@@ -622,15 +658,27 @@ final class WorkspaceScene: ObservableObject {
         items.reserveCapacity(objects.count)
         for object in objects {
             guard let mesh = meshData(for: object) else { continue }
-            let highlight: [UInt32]
+            var highlight: [UInt32] = []
+            var highlightLines: [UInt32] = []
             if object.id == selectedID {
-                highlight = selectedTriangles.flatMap { triangle -> [UInt32] in
-                    let start = triangle * 3
-                    guard start >= 0, start + 2 < mesh.indices.count else { return [] }
-                    return [mesh.indices[start], mesh.indices[start + 1], mesh.indices[start + 2]]
+                if let vertex = selectedVertex {
+                    let count = mesh.indices.count / 3
+                    for triangle in 0..<count {
+                        let corners = [mesh.indices[triangle * 3], mesh.indices[triangle * 3 + 1], mesh.indices[triangle * 3 + 2]]
+                        for edge in 0..<3 where Int(corners[edge]) == vertex || Int(corners[(edge + 1) % 3]) == vertex {
+                            highlightLines.append(corners[edge])
+                            highlightLines.append(corners[(edge + 1) % 3])
+                        }
+                    }
+                } else if let edge = selectedEdge {
+                    highlightLines = [UInt32(edge.start), UInt32(edge.end)]
+                } else {
+                    highlight = selectedTriangles.flatMap { triangle -> [UInt32] in
+                        let start = triangle * 3
+                        guard start >= 0, start + 2 < mesh.indices.count else { return [] }
+                        return [mesh.indices[start], mesh.indices[start + 1], mesh.indices[start + 2]]
+                    }
                 }
-            } else {
-                highlight = []
             }
             items.append(RenderObjectState(
                 id: object.id,
@@ -639,7 +687,8 @@ final class WorkspaceScene: ObservableObject {
                 color: object.material.color,
                 surface: object.material.surface,
                 mesh: mesh,
-                highlightIndices: highlight
+                highlightIndices: highlight,
+                highlightLines: highlightLines
             ))
         }
         renderObjects = items
@@ -647,7 +696,7 @@ final class WorkspaceScene: ObservableObject {
 
     private func registerUndoSnapshot() {
         guard !isContinuousEdit else { return }
-        undoStack.append(WorkspaceSnapshot(objects: objects, selectedID: selectedID, viewport: viewport, selectedTriangles: selectedTriangles))
+        undoStack.append(WorkspaceSnapshot(objects: objects, selectedID: selectedID, viewport: viewport, selectedTriangles: selectedTriangles, selectedVertex: selectedVertex, selectedEdge: selectedEdge))
         if undoStack.count > 100 {
             undoStack.removeFirst(undoStack.count - 100)
         }
@@ -678,6 +727,8 @@ final class WorkspaceScene: ObservableObject {
         nextObjectID = objects.count + 1
         viewport = project.metadata.viewport ?? .studio
         selectedTriangles = []
+        selectedVertex = nil
+        selectedEdge = nil
         resetEngineMirror()
         refreshScene()
     }
@@ -723,7 +774,7 @@ final class WorkspaceScene: ObservableObject {
     }
 
     func select(_ id: UUID) {
-        selectedTriangles = []
+        clearComponents()
         applyViewportSelection(id)
     }
 
@@ -746,6 +797,42 @@ final class WorkspaceScene: ObservableObject {
             return selectedID
         }
         let ray = ViewportRay(origin: rayOrigin, direction: rayDirection / directionLength)
+        if selectionTarget == .vertex || selectionTarget == .edge {
+            var closestVertex: (id: UUID, index: Int, distance: Float)?
+            var closestEdge: (id: UUID, edge: MeshEdge, distance: Float)?
+            for object in objects {
+                guard let mesh = meshData(for: object) else { continue }
+                let model = modelMatrix(for: object)
+                if selectionTarget == .vertex, let hit = MeshEditing.closestVertex(mesh: mesh, model: model, ray: ray) {
+                    if closestVertex == nil || hit.distance < closestVertex!.distance {
+                        closestVertex = (object.id, hit.index, hit.distance)
+                    }
+                }
+                if selectionTarget == .edge, let hit = MeshEditing.closestEdge(mesh: mesh, model: model, ray: ray) {
+                    if closestEdge == nil || hit.distance < closestEdge!.distance {
+                        closestEdge = (object.id, MeshEdge(start: hit.start, end: hit.end), hit.distance)
+                    }
+                }
+            }
+            if selectionTarget == .vertex, let closestVertex {
+                applyViewportSelection(closestVertex.id)
+                clearComponents()
+                selectedVertex = closestVertex.index
+                refreshScene()
+                return closestVertex.id
+            }
+            if selectionTarget == .edge, let closestEdge {
+                applyViewportSelection(closestEdge.id)
+                clearComponents()
+                selectedEdge = closestEdge.edge
+                refreshScene()
+                return closestEdge.id
+            }
+            applyViewportSelection(nil)
+            clearComponents()
+            refreshScene()
+            return nil
+        }
         if selectionTarget == .face {
             var closest: (id: UUID, triangles: [Int], distance: Float)?
             for object in objects {
@@ -759,11 +846,14 @@ final class WorkspaceScene: ObservableObject {
             }
             if let closest {
                 applyViewportSelection(closest.id)
+                clearComponents()
                 selectedTriangles = closest.triangles
+                refreshScene()
                 return closest.id
             }
             applyViewportSelection(nil)
-            selectedTriangles = []
+            clearComponents()
+            refreshScene()
             return nil
         }
         let candidates = objects.map { object in
@@ -774,9 +864,15 @@ final class WorkspaceScene: ObservableObject {
             )
         }
         let hit = ViewportPicking.closestObject(ray: ray, objects: candidates)
-        selectedTriangles = []
+        clearComponents()
         applyViewportSelection(hit)
         return hit
+    }
+
+    private func clearComponents() {
+        selectedTriangles = []
+        selectedVertex = nil
+        selectedEdge = nil
     }
 
     func renameSelected(_ name: String) {
@@ -810,7 +906,7 @@ final class WorkspaceScene: ObservableObject {
         registerUndoSnapshot()
         objects.removeAll { $0.id == id }
         selectedID = objects.last?.id
-        selectedTriangles = []
+        clearComponents()
         refreshScene()
     }
 
@@ -877,10 +973,12 @@ final class WorkspaceScene: ObservableObject {
 
     func setSelectionTarget(_ target: SelectionTarget) {
         selectionTarget = target
-        if target == .object {
-            selectedTriangles = []
-            refreshScene()
-        }
+        clearComponents()
+        refreshScene()
+    }
+
+    func setSculpt(_ enabled: Bool) {
+        sculptEnabled = enabled
     }
 
     func frameSelection() {
@@ -948,7 +1046,98 @@ final class WorkspaceScene: ObservableObject {
               let subdivided = MeshEditing.subdivide(mesh) else { return }
         registerUndoSnapshot()
         objects[index].mesh = StoredMesh(subdivided)
-        selectedTriangles = []
+        clearComponents()
+        refreshScene()
+    }
+
+    func bevelSelectedEdge() {
+        guard let edge = selectedEdge,
+              let index = objects.firstIndex(where: { $0.id == selectedID }),
+              let mesh = meshData(for: objects[index]),
+              let edited = engine.bevelEdge(mesh, start: edge.start, end: edge.end, amount: 0.08) else { return }
+        registerUndoSnapshot()
+        objects[index].mesh = StoredMesh(edited)
+        clearComponents()
+        refreshScene()
+    }
+
+    func moveSelectedVertex(axis: Int, value: Float) {
+        guard value.isFinite,
+              let vertex = selectedVertex,
+              let index = objects.firstIndex(where: { $0.id == selectedID }),
+              let mesh = meshData(for: objects[index]),
+              vertex < mesh.vertices.count else { return }
+        var position = SIMD3<Float>(mesh.vertices[vertex].x, mesh.vertices[vertex].y, mesh.vertices[vertex].z)
+        switch axis {
+        case 0: position.x = value
+        case 1: position.y = value
+        default: position.z = value
+        }
+        guard let edited = engine.moveVertex(mesh, index: vertex, to: position) else { return }
+        objects[index].mesh = StoredMesh(edited)
+        refreshScene()
+    }
+
+    func selectedVertexValue(_ axis: Int) -> Float {
+        guard let vertex = selectedVertex,
+              let object = selectedObject,
+              let mesh = meshData(for: object),
+              vertex < mesh.vertices.count else { return 0 }
+        let point = mesh.vertices[vertex]
+        switch axis {
+        case 0: return point.x
+        case 1: return point.y
+        default: return point.z
+        }
+    }
+
+    func smoothSelection() {
+        guard let index = objects.firstIndex(where: { $0.id == selectedID }),
+              let mesh = meshData(for: objects[index]),
+              let edited = engine.smooth(mesh) else { return }
+        registerUndoSnapshot()
+        objects[index].mesh = StoredMesh(edited)
+        refreshScene()
+    }
+
+    func inflateSelection() {
+        guard let index = objects.firstIndex(where: { $0.id == selectedID }),
+              let mesh = meshData(for: objects[index]),
+              let edited = engine.inflate(mesh, distance: 0.05) else { return }
+        registerUndoSnapshot()
+        objects[index].mesh = StoredMesh(edited)
+        refreshScene()
+    }
+
+    func sculptStroke(rayOrigin: SIMD3<Float>, rayDirection: SIMD3<Float>, dx: Float, dy: Float, pressure: Float, altitude: Float) {
+        guard let index = objects.firstIndex(where: { $0.id == selectedID }),
+              let mesh = meshData(for: objects[index]),
+              let hit = MeshEditing.closestVertex(mesh: mesh, model: modelMatrix(for: objects[index]), ray: ViewportRay(origin: rayOrigin, direction: rayDirection)) else {
+            return
+        }
+        let view = camera.state().viewMatrix
+        let right = SIMD3<Float>(view.columns.0.x, view.columns.1.x, view.columns.2.x)
+        let up = SIMD3<Float>(view.columns.0.y, view.columns.1.y, view.columns.2.y)
+        let worldDelta = (right * dx + up * dy) * 0.003 * max(pressure, 0.15) * (0.55 + altitude / .pi)
+        let model = modelMatrix(for: objects[index])
+        let determinant = simd_determinant(model)
+        guard determinant.isFinite, abs(determinant) > 0.0000001 else { return }
+        let localDelta4 = simd_inverse(model) * SIMD4<Float>(worldDelta, 0)
+        let localDelta = SIMD3<Float>(localDelta4.x, localDelta4.y, localDelta4.z)
+        let center = mesh.vertices[hit.index]
+        let centerPoint = SIMD3<Float>(center.x, center.y, center.z)
+        var vertices = mesh.vertices
+        let radius: Float = 0.35
+        for vertexIndex in vertices.indices {
+            let point = SIMD3<Float>(vertices[vertexIndex].x, vertices[vertexIndex].y, vertices[vertexIndex].z)
+            let distance = simd_length(point - centerPoint)
+            guard distance < radius else { continue }
+            let falloff = 1 - distance / radius
+            vertices[vertexIndex].x += localDelta.x * falloff
+            vertices[vertexIndex].y += localDelta.y * falloff
+            vertices[vertexIndex].z += localDelta.z * falloff
+        }
+        objects[index].mesh = StoredMesh(EngineMeshData(vertices: vertices, indices: mesh.indices))
         refreshScene()
     }
 
@@ -979,9 +1168,113 @@ final class WorkspaceScene: ObservableObject {
         )
         objects.append(object)
         selectedID = object.id
-        selectedTriangles = []
+        clearComponents()
         nextObjectID += 1
         refreshScene()
+    }
+
+    func projectCatalog() -> [CatalogEntry] {
+        var entries: [CatalogEntry] = []
+        if FileManager.default.fileExists(atPath: autosaveURL.path) {
+            entries.append(CatalogEntry(name: "Autosave", url: autosaveURL))
+        }
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let files = (try? FileManager.default.contentsOfDirectory(at: documents, includingPropertiesForKeys: nil)) ?? []
+        entries.append(contentsOf: files.filter { $0.pathExtension == "triomesh" }.map {
+            CatalogEntry(name: $0.deletingPathExtension().lastPathComponent, url: $0)
+        })
+        return entries
+    }
+
+    func assetCatalog() -> [CatalogEntry] {
+        let directory = assetDirectory()
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "json" }.map {
+            CatalogEntry(name: $0.deletingPathExtension().lastPathComponent, url: $0)
+        }
+    }
+
+    func saveSelectedAsset() throws {
+        guard let object = selectedObject, let mesh = meshData(for: object) else {
+            throw ProjectError.invalidScene
+        }
+        let asset = StoredAsset(name: object.name, kind: object.kind, material: object.material, mesh: StoredMesh(mesh))
+        let directory = assetDirectory()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("\(object.name.replacingOccurrences(of: "/", with: "-")).json")
+        let data = try JSONEncoder().encode(asset)
+        try data.write(to: url, options: .atomic)
+    }
+
+    func insertAsset(at url: URL) throws {
+        let asset = try JSONDecoder().decode(StoredAsset.self, from: Data(contentsOf: url))
+        guard asset.mesh.isValid, asset.material.isValid else { throw ProjectError.invalidScene }
+        registerUndoSnapshot()
+        let object = SceneObject(name: asset.name, kind: asset.kind, material: asset.material, mesh: asset.mesh)
+        objects.append(object)
+        selectedID = object.id
+        clearComponents()
+        nextObjectID += 1
+        refreshScene()
+    }
+
+    func openProject(at url: URL) throws {
+        try importProject(from: Data(contentsOf: url))
+    }
+
+    func exportUSDZ() -> URL? {
+        let allocator = MDLMeshBufferDataAllocator()
+        let asset = MDLAsset(bufferAllocator: allocator)
+        var added = false
+        for object in objects {
+            guard let mesh = meshData(for: object) else { continue }
+            var positions: [SIMD3<Float>] = []
+            positions.reserveCapacity(mesh.vertices.count)
+            let model = modelMatrix(for: object)
+            for vertex in mesh.vertices {
+                let world = model * SIMD4<Float>(vertex.x, vertex.y, vertex.z, 1)
+                positions.append(SIMD3(world.x, world.y, world.z))
+            }
+            let vertexData = positions.withUnsafeBytes { Data($0) }
+            let indexData = mesh.indices.withUnsafeBytes { Data($0) }
+            guard let vertexBuffer = allocator.newBuffer(with: vertexData, type: .vertex),
+                  let indexBuffer = allocator.newBuffer(with: indexData, type: .index) else {
+                continue
+            }
+            let descriptor = MDLVertexDescriptor()
+            descriptor.attributes[0] = MDLVertexAttribute(name: MDLVertexAttributePosition, format: .float3, offset: 0, bufferIndex: 0)
+            descriptor.layouts[0] = MDLVertexBufferLayout(stride: MemoryLayout<SIMD3<Float>>.stride)
+            let submesh = MDLSubmesh(
+                indexBuffer: indexBuffer,
+                indexCount: mesh.indices.count,
+                indexType: .uInt32,
+                geometryType: .triangles,
+                material: nil
+            )
+            let mdlMesh = MDLMesh(
+                vertexBuffer: vertexBuffer,
+                vertexCount: positions.count,
+                descriptor: descriptor,
+                submeshes: [submesh]
+            )
+            mdlMesh.name = object.name
+            asset.add(mdlMesh)
+            added = true
+        }
+        guard added else { return nil }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("TRIOMESH.usdz")
+        do {
+            try asset.export(to: url)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    private func assetDirectory() -> URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("TRIOMESH", isDirectory: true)
+            .appendingPathComponent("Assets", isDirectory: true)
     }
 
     private func editSelectedFace(_ operation: (EngineMeshData, [Int]) -> MeshEditResult?) {
@@ -1042,13 +1335,13 @@ final class WorkspaceScene: ObservableObject {
 
     func undo() {
         guard let snapshot = undoStack.popLast() else { return }
-        redoStack.append(WorkspaceSnapshot(objects: objects, selectedID: selectedID, viewport: viewport, selectedTriangles: selectedTriangles))
+        redoStack.append(WorkspaceSnapshot(objects: objects, selectedID: selectedID, viewport: viewport, selectedTriangles: selectedTriangles, selectedVertex: selectedVertex, selectedEdge: selectedEdge))
         restore(snapshot)
     }
 
     func redo() {
         guard let snapshot = redoStack.popLast() else { return }
-        undoStack.append(WorkspaceSnapshot(objects: objects, selectedID: selectedID, viewport: viewport, selectedTriangles: selectedTriangles))
+        undoStack.append(WorkspaceSnapshot(objects: objects, selectedID: selectedID, viewport: viewport, selectedTriangles: selectedTriangles, selectedVertex: selectedVertex, selectedEdge: selectedEdge))
         restore(snapshot)
     }
 
@@ -1057,6 +1350,8 @@ final class WorkspaceScene: ObservableObject {
         selectedID = snapshot.selectedID
         viewport = snapshot.viewport
         selectedTriangles = snapshot.selectedTriangles
+        selectedVertex = snapshot.selectedVertex
+        selectedEdge = snapshot.selectedEdge
         nextObjectID = objects.count + 1
         resetEngineMirror()
         refreshScene()
@@ -1123,6 +1418,11 @@ struct ContentView: View {
     @State private var isExporting = false
     @State private var exportDocument = TriomeshProjectDocument(project: .empty)
     @State private var shareItem: ShareItem?
+    @State private var showProjects = false
+    @State private var showAssets = false
+    @State private var showAR = false
+    @State private var projectEntries: [CatalogEntry] = []
+    @State private var assetEntries: [CatalogEntry] = []
     @State private var showingAlert = false
     @State private var alertTitle = "TRIOMESH"
     @State private var alertMessage = ""
@@ -1189,6 +1489,29 @@ struct ContentView: View {
         }
         .sheet(item: $shareItem) { item in
             ActivityView(items: item.items)
+        }
+        .sheet(isPresented: $showProjects) {
+            CatalogSheet(title: "PROJECTS", entries: projectEntries) { entry in
+                do {
+                    try workspace.openProject(at: entry.url)
+                    showProjects = false
+                } catch {
+                    presentAlert("Open failed", error.localizedDescription)
+                }
+            }
+        }
+        .sheet(isPresented: $showAssets) {
+            CatalogSheet(title: "ASSETS", entries: assetEntries) { entry in
+                do {
+                    try workspace.insertAsset(at: entry.url)
+                    showAssets = false
+                } catch {
+                    presentAlert("Insert failed", error.localizedDescription)
+                }
+            }
+        }
+        .sheet(isPresented: $showAR) {
+            ARPreview(objects: workspace.renderObjects)
         }
         .alert(alertTitle, isPresented: $showingAlert) {
             Button("OK", role: .cancel) {}
@@ -1272,6 +1595,43 @@ struct ContentView: View {
                     shareText(workspace.materialDocument(), filename: "TRIOMESH-materials.csv", empty: "There are no materials to export.")
                 } label: {
                     Label("Export Materials CSV…", systemImage: "tablecells")
+                }
+                Button {
+                    if let url = workspace.exportUSDZ() {
+                        shareItem = ShareItem(items: [url])
+                    } else {
+                        presentAlert("Export failed", "Add an object before exporting USDZ.")
+                    }
+                } label: {
+                    Label("Export USDZ…", systemImage: "arkit")
+                }
+                Button {
+                    showAR = true
+                } label: {
+                    Label("View in AR", systemImage: "camera.viewfinder")
+                }
+                Divider()
+                Button {
+                    projectEntries = workspace.projectCatalog()
+                    showProjects = true
+                } label: {
+                    Label("Project Browser", systemImage: "folder")
+                }
+                Button {
+                    do {
+                        try workspace.saveSelectedAsset()
+                        presentAlert("Asset saved", "The selected mesh is in the asset library.")
+                    } catch {
+                        presentAlert("Save failed", "Select an object with a mesh first.")
+                    }
+                } label: {
+                    Label("Save Selected Asset", systemImage: "square.and.arrow.down")
+                }
+                Button {
+                    assetEntries = workspace.assetCatalog()
+                    showAssets = true
+                } label: {
+                    Label("Asset Library", systemImage: "shippingbox")
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -1483,6 +1843,16 @@ struct ContentView: View {
                     }
                     .accessibilityLabel("\(background.title) background")
                 }
+                Button {
+                    workspace.setSculpt(!workspace.sculptEnabled)
+                } label: {
+                    Text(workspace.sculptEnabled ? "SCULPT" : "ORBIT")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .frame(width: 64, height: 28)
+                        .foregroundStyle(workspace.sculptEnabled ? StudioPalette.textPrimary : StudioPalette.textSecondary)
+                        .background(workspace.sculptEnabled ? StudioPalette.accent : StudioPalette.panel, in: RoundedRectangle(cornerRadius: 7))
+                }
+                .accessibilityLabel(workspace.sculptEnabled ? "Sculpt on" : "Orbit")
             }
         }
     }
@@ -1618,6 +1988,34 @@ struct ContentView: View {
                     .disabled(workspace.selectedTriangles.isEmpty)
                 modelButton("SUBDIV", action: workspace.subdivideSelection)
                     .disabled(workspace.selectedObject == nil)
+                modelButton("EDGE", action: workspace.bevelSelectedEdge)
+                    .disabled(workspace.selectedEdge == nil)
+                HStack(spacing: 6) {
+                    modelButton("SMOOTH", action: workspace.smoothSelection)
+                    modelButton("INFLATE", action: workspace.inflateSelection)
+                }
+                .disabled(workspace.selectedObject == nil)
+                if workspace.selectedVertex != nil {
+                    ForEach(0..<3, id: \.self) { axis in
+                        HStack(spacing: 8) {
+                            Text(["VX", "VY", "VZ"][axis])
+                                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                .foregroundStyle(StudioPalette.textSecondary)
+                                .frame(width: 28, alignment: .leading)
+                            Slider(
+                                value: Binding(
+                                    get: { Double(workspace.selectedVertexValue(axis)) },
+                                    set: { workspace.moveSelectedVertex(axis: axis, value: Float($0)) }
+                                ),
+                                in: -2...2,
+                                onEditingChanged: { editing in
+                                    if editing { workspace.beginContinuousEdit() } else { workspace.endContinuousEdit() }
+                                }
+                            )
+                            .tint(StudioPalette.accent)
+                        }
+                    }
+                }
 
                 Divider().overlay(StudioPalette.divider)
 
@@ -1841,4 +2239,124 @@ private struct ActivityView: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+private struct CatalogSheet: View {
+    let title: String
+    let entries: [CatalogEntry]
+    let open: (CatalogEntry) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List(entries) { entry in
+                Button(entry.name) { open(entry) }
+                    .font(.system(size: 15, weight: .semibold))
+            }
+            .overlay {
+                if entries.isEmpty {
+                    Text(title == "ASSETS" ? "No saved meshes yet." : "No project files yet.")
+                        .font(.system(size: 13, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle(title)
+            .toolbar {
+                Button("Close") { dismiss() }
+            }
+        }
+    }
+}
+
+private struct ARPreview: UIViewControllerRepresentable {
+    let objects: [RenderObjectState]
+
+    func makeUIViewController(context: Context) -> ARPreviewController {
+        ARPreviewController(objects: objects)
+    }
+
+    func updateUIViewController(_ controller: ARPreviewController, context: Context) {}
+}
+
+private final class ARPreviewController: UIViewController {
+    private let objects: [RenderObjectState]
+    private let sceneView = ARSCNView(frame: .zero)
+
+    init(objects: [RenderObjectState]) {
+        self.objects = objects
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) {
+        return nil
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        let close = UIButton(type: .system)
+        close.setTitle("Close", for: .normal)
+        close.setTitleColor(.white, for: .normal)
+        close.addTarget(self, action: #selector(closePreview), for: .touchUpInside)
+        close.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(close)
+        NSLayoutConstraint.activate([
+            close.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+            close.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16)
+        ])
+
+        guard ARWorldTrackingConfiguration.isSupported else {
+            let label = UILabel()
+            label.text = "AR needs a device with world tracking."
+            label.textColor = .white
+            label.font = .monospacedSystemFont(ofSize: 13, weight: .medium)
+            label.numberOfLines = 0
+            label.textAlignment = .center
+            label.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
+                label.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24),
+                label.centerYAnchor.constraint(equalTo: view.centerYAnchor)
+            ])
+            return
+        }
+
+        sceneView.frame = view.bounds
+        sceneView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.insertSubview(sceneView, at: 0)
+        let scene = SCNScene()
+        for object in objects {
+            let source = SCNGeometrySource(vertices: object.mesh.vertices.map {
+                SCNVector3($0.x, $0.y, $0.z)
+            })
+            let indexData = object.mesh.indices.withUnsafeBytes { Data($0) }
+            let element = SCNGeometryElement(
+                data: indexData,
+                primitiveType: .triangles,
+                primitiveCount: object.mesh.indices.count / 3,
+                bytesPerIndex: MemoryLayout<UInt32>.size
+            )
+            let geometry = SCNGeometry(sources: [source], elements: [element])
+            geometry.firstMaterial?.diffuse.contents = UIColor(
+                red: CGFloat(object.color.x),
+                green: CGFloat(object.color.y),
+                blue: CGFloat(object.color.z),
+                alpha: 1
+            )
+            let node = SCNNode(geometry: geometry)
+            node.simdTransform = object.modelMatrix
+            node.position.z -= 0.6
+            scene.rootNode.addChildNode(node)
+        }
+        sceneView.scene = scene
+        let configuration = ARWorldTrackingConfiguration()
+        configuration.planeDetection = [.horizontal]
+        sceneView.session.run(configuration)
+    }
+
+    @objc private func closePreview() {
+        sceneView.session.pause()
+        dismiss(animated: true)
+    }
 }

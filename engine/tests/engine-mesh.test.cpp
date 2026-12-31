@@ -125,6 +125,37 @@ int main() {
     }
     assert(distinct.size() == parallel.size());
 
+    triomesh_vertex roof[] = {
+        {0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f},
+        {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f},
+        {0.5f, 0.5f, 0.4f, 0.0f, 1.0f, 0.0f},
+        {0.5f, -0.5f, 0.4f, 0.0f, 1.0f, 0.0f},
+    };
+    uint32_t roof_indices[] = {0, 1, 2, 0, 1, 3};
+    triomesh_mesh_buffers beveled{};
+    assert(triomesh_engine_bevel_edge(engine, roof, 4, roof_indices, 6, 0, 1, 0.1f, &beveled) == TRIOMESH_STATUS_OK);
+    assert_valid_snapshot(beveled);
+    assert(beveled.vertex_count == 8);
+    assert(beveled.index_count == 12);
+    triomesh_mesh_buffers moved{};
+    assert(triomesh_engine_move_vertex(engine, roof, 4, roof_indices, 6, 0, -0.25f, 0.1f, 0.0f, &moved) == TRIOMESH_STATUS_OK);
+    assert(moved.vertices[0].x == -0.25f);
+    assert(moved.vertices[0].y == 0.1f);
+    triomesh_mesh_buffers smoothed{};
+    assert(triomesh_engine_smooth_mesh(engine, roof, 4, roof_indices, 6, &smoothed) == TRIOMESH_STATUS_OK);
+    assert(smoothed.vertex_count == 4);
+    triomesh_mesh_buffers inflated{};
+    assert(triomesh_engine_inflate_mesh(engine, roof, 4, roof_indices, 6, 0.05f, &inflated) == TRIOMESH_STATUS_OK);
+    assert(inflated.vertex_count == 4);
+    triomesh_mesh_buffers rejected_edit{};
+    assert(triomesh_engine_bevel_edge(nullptr, roof, 4, roof_indices, 6, 0, 1, 0.1f, &rejected_edit) == TRIOMESH_STATUS_INVALID_ARGUMENT);
+    assert(triomesh_engine_bevel_edge(engine, roof, 4, roof_indices, 6, 0, 1, 0.0f, &rejected_edit) == TRIOMESH_STATUS_INVALID_ARGUMENT);
+    assert(rejected_edit.vertices == nullptr);
+    triomesh_engine_release_mesh_buffers(&beveled);
+    triomesh_engine_release_mesh_buffers(&moved);
+    triomesh_engine_release_mesh_buffers(&smoothed);
+    triomesh_engine_release_mesh_buffers(&inflated);
+
     triomesh_engine_destroy(engine);
 
     std::cout << "TRIOMESH engine mesh buffer tests passed\n";
