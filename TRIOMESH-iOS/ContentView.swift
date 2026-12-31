@@ -1051,7 +1051,8 @@ final class WorkspaceScene: ObservableObject {
     }
 
     func bevelSelectedEdge() {
-        guard let edge = selectedEdge,
+        guard let engine,
+              let edge = selectedEdge,
               let index = objects.firstIndex(where: { $0.id == selectedID }),
               let mesh = meshData(for: objects[index]),
               let edited = engine.bevelEdge(mesh, start: edge.start, end: edge.end, amount: 0.08) else { return }
@@ -1073,7 +1074,7 @@ final class WorkspaceScene: ObservableObject {
         case 1: position.y = value
         default: position.z = value
         }
-        guard let edited = engine.moveVertex(mesh, index: vertex, to: position) else { return }
+        guard let engine, let edited = engine.moveVertex(mesh, index: vertex, to: position) else { return }
         objects[index].mesh = StoredMesh(edited)
         refreshScene()
     }
@@ -1092,7 +1093,8 @@ final class WorkspaceScene: ObservableObject {
     }
 
     func smoothSelection() {
-        guard let index = objects.firstIndex(where: { $0.id == selectedID }),
+        guard let engine,
+              let index = objects.firstIndex(where: { $0.id == selectedID }),
               let mesh = meshData(for: objects[index]),
               let edited = engine.smooth(mesh) else { return }
         registerUndoSnapshot()
@@ -1101,7 +1103,8 @@ final class WorkspaceScene: ObservableObject {
     }
 
     func inflateSelection() {
-        guard let index = objects.firstIndex(where: { $0.id == selectedID }),
+        guard let engine,
+              let index = objects.firstIndex(where: { $0.id == selectedID }),
               let mesh = meshData(for: objects[index]),
               let edited = engine.inflate(mesh, distance: 0.05) else { return }
         registerUndoSnapshot()
@@ -1237,10 +1240,8 @@ final class WorkspaceScene: ObservableObject {
             }
             let vertexData = positions.withUnsafeBytes { Data($0) }
             let indexData = mesh.indices.withUnsafeBytes { Data($0) }
-            guard let vertexBuffer = allocator.newBuffer(with: vertexData, type: .vertex),
-                  let indexBuffer = allocator.newBuffer(with: indexData, type: .index) else {
-                continue
-            }
+            let vertexBuffer = allocator.newBuffer(with: vertexData, type: .vertex)
+            let indexBuffer = allocator.newBuffer(with: indexData, type: .index)
             let descriptor = MDLVertexDescriptor()
             descriptor.attributes[0] = MDLVertexAttribute(name: MDLVertexAttributePosition, format: .float3, offset: 0, bufferIndex: 0)
             descriptor.layouts[0] = MDLVertexBufferLayout(stride: MemoryLayout<SIMD3<Float>>.stride)
