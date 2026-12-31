@@ -1,15 +1,18 @@
 #!/bin/sh
-# Entry point for core.hooksPath. The pre-commit framework owns the check list.
+# Entry point for core.hooksPath. prek is preferred; pre-commit reads the same file.
 set -eu
 cd "$(git rev-parse --show-toplevel)"
+if command -v prek >/dev/null 2>&1; then
+    exec prek run --stage pre-push
+fi
 if command -v pre-commit >/dev/null 2>&1; then
     exec pre-commit run --hook-stage pre-push
 fi
 if python3 -c 'import pre_commit' >/dev/null 2>&1; then
     exec python3 -m pre_commit run --hook-stage pre-push
 fi
-echo "pre-commit is not installed; running the built-in checks." >&2
-echo "Install the framework with: python3 -m pip install pre-commit" >&2
+echo "Neither prek nor pre-commit is installed; running the built-in checks." >&2
+echo "Install the preferred runner with: python3 -m pip install prek" >&2
 # shellcheck disable=SC1091
 . scripts/hook-lib.sh
 echo "git hook: running engine tests before push"

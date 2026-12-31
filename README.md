@@ -21,14 +21,16 @@ cmake --build build/engine --parallel 2
 ctest --test-dir build/engine --output-on-failure
 ```
 
-Versioned git hooks live in `.githooks/` and the check list lives in [`.pre-commit-config.yaml`](.pre-commit-config.yaml), managed by the [pre-commit](https://pre-commit.com) framework. Enable them once per clone:
+Versioned git hooks live in `.githooks/` and the check list lives in [`.pre-commit-config.yaml`](.pre-commit-config.yaml). The preferred runner is [prek](https://github.com/j178/prek), a single-binary drop-in for the pre-commit framework. The original `pre-commit` command still works because it reads the same file. Enable them once per clone:
 
 ```bash
-python3 -m pip install pre-commit
+python3 -m pip install prek
 git config core.hooksPath .githooks
 ```
 
-`pre-commit` runs the pinned hooks from `pre-commit-hooks` v6.0.0 (conflict markers, JSON, YAML, large files, symlinks, case conflicts, shebangs, LF line endings) plus the local engine ABI check, property-list check, and engine tests. `pre-push` repeats the engine tests and, when Xcode is installed, builds the unsigned simulator app. Set `TRIOMESH_SKIP_XCODE=1` to skip that build. If the framework is not installed, the hook scripts fall back to the same engine checks. CI runs `pre-commit run --all-files` on Ubuntu.
+`pre-commit` runs the pinned hooks from `pre-commit-hooks` v6.0.0 (conflict markers, JSON, YAML, large files, symlinks, case conflicts, shebangs, LF line endings) plus the local engine ABI check, property-list check, and engine tests. `pre-push` repeats the engine tests and, when Xcode is installed, builds the unsigned simulator app. Set `TRIOMESH_SKIP_XCODE=1` to skip that build. If neither runner is installed, the hook scripts fall back to the same engine checks. CI runs `prek run --all-files` on Ubuntu.
+
+Lefthook 2.3.3 and hk 2.4.0 can run the local engine scripts, but they need a second config, so they are not the committed setup.
 
 CI runs the engine tests on Ubuntu and the iOS simulator build and unit tests on macOS.
 
