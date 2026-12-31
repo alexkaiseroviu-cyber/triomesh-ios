@@ -1014,11 +1014,11 @@ final class WorkspaceScene: ObservableObject {
     func materialValue(_ channel: MaterialChannel) -> Float {
         guard let material = selectedObject?.material else { return 0 }
         switch channel {
-        case .red: material.red
-        case .green: material.green
-        case .blue: material.blue
-        case .roughness: material.roughness
-        case .metallic: material.metallic
+        case .red: return material.red
+        case .green: return material.green
+        case .blue: return material.blue
+        case .roughness: return material.roughness
+        case .metallic: return material.metallic
         }
     }
 
