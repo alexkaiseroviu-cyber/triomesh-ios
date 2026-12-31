@@ -89,4 +89,102 @@ final class StudioMathTests: XCTestCase {
         let state = camera.state()
         XCTAssertEqual(simd_distance(state.eye, SIMD3<Float>(0, 0.2, 0)), 9.5, accuracy: 0.001)
     }
+
+    func testCenterRayHitsUnitCubeAndMissesOffsetCube() throws {
+        let camera = StudioCamera()
+        let state = camera.state()
+        let ray = ViewportPicking.viewportRay(
+            ndcX: 0,
+            ndcY: 0,
+            aspect: 1,
+            eye: state.eye,
+            viewMatrix: state.viewMatrix
+        )
+        let hitID = UUID()
+        let missID = UUID()
+        let hit = ViewportPicking.closestObject(
+            ray: try XCTUnwrap(ray),
+            objects: [
+                PickCandidate(
+                    id: hitID,
+                    kind: .box,
+                    modelMatrix: StudioMath.modelMatrix(
+                        position: .zero,
+                        rotationDegrees: .zero,
+                        scale: SIMD3(repeating: 1)
+                    )
+                ),
+                PickCandidate(
+                    id: missID,
+                    kind: .box,
+                    modelMatrix: StudioMath.modelMatrix(
+                        position: SIMD3(8, 0, 0),
+                        rotationDegrees: .zero,
+                        scale: SIMD3(repeating: 1)
+                    )
+                )
+            ]
+        )
+        XCTAssertEqual(hit, hitID)
+    }
+
+    func testPickingUsesRotationAndPicksTheCloserBounds() {
+        let ray = ViewportRay(origin: SIMD3(0.5, 0, 5), direction: SIMD3(0, 0, -1))
+        let thin = StudioMath.modelMatrix(
+            position: .zero,
+            rotationDegrees: .zero,
+            scale: SIMD3(0.2, 1, 1)
+        )
+        XCTAssertNil(ViewportPicking.closestObject(
+            ray: ray,
+            objects: [PickCandidate(id: UUID(), kind: .box, modelMatrix: thin)]
+        ))
+
+        let turned = StudioMath.modelMatrix(
+            position: .zero,
+            rotationDegrees: SIMD3(0, 90, 0),
+            scale: SIMD3(0.2, 1, 1)
+        )
+        let turnedID = UUID()
+        XCTAssertEqual(
+            ViewportPicking.closestObject(
+                ray: ray,
+                objects: [PickCandidate(id: turnedID, kind: .box, modelMatrix: turned)]
+            ),
+            turnedID
+        )
+
+        let nearID = UUID()
+        let farID = UUID()
+        let winner = ViewportPicking.closestObject(
+            ray: ViewportRay(origin: SIMD3(0, 0, 6), direction: SIMD3(0, 0, -1)),
+            objects: [
+                PickCandidate(
+                    id: farID,
+                    kind: .box,
+                    modelMatrix: StudioMath.modelMatrix(position: .zero, rotationDegrees: .zero, scale: SIMD3(repeating: 1))
+                ),
+                PickCandidate(
+                    id: nearID,
+                    kind: .box,
+                    modelMatrix: StudioMath.modelMatrix(position: SIMD3(0, 0, 2), rotationDegrees: .zero, scale: SIMD3(repeating: 1))
+                )
+            ]
+        )
+        XCTAssertEqual(winner, nearID)
+    }
+
+    func testPickingRejectsANonFiniteRay() {
+        XCTAssertNil(ViewportPicking.viewportRay(
+            ndcX: .nan,
+            ndcY: 0,
+            aspect: 1,
+            eye: SIMD3(0, 0, 5),
+            viewMatrix: matrix_identity_float4x4
+        ))
+        XCTAssertNil(ViewportPicking.closestObject(
+            ray: ViewportRay(origin: SIMD3(0, 0, 5), direction: SIMD3(repeating: .nan)),
+            objects: [PickCandidate(id: UUID(), kind: .sphere, modelMatrix: matrix_identity_float4x4)]
+        ))
+    }
 }

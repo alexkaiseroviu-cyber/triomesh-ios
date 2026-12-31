@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import simd
 
 private enum StudioPalette {
     static let chromeTop = Color(red: 161.0 / 255.0, green: 161.0 / 255.0, blue: 169.0 / 255.0)
@@ -415,9 +416,42 @@ final class WorkspaceScene: ObservableObject {
     }
 
     func select(_ id: UUID) {
-        guard objects.contains(where: { $0.id == id }), selectedID != id else { return }
+        applyViewportSelection(id)
+    }
+
+    /// Selects the picked object, or clears the selection when the viewport tap misses.
+    func applyViewportSelection(_ id: UUID?) {
+        if let id, !objects.contains(where: { $0.id == id }) { return }
+        guard selectedID != id else { return }
         selectedID = id
         scheduleAutosave()
+    }
+
+    /// Casts a world-space ray and selects the closest primitive bounds hit.
+    /// An invalid ray leaves the selection unchanged. A miss clears it.
+    @discardableResult
+    func pickObject(rayOrigin: SIMD3<Float>, rayDirection: SIMD3<Float>) -> UUID? {
+        let directionLength = simd_length(rayDirection)
+        guard rayOrigin.x.isFinite, rayOrigin.y.isFinite, rayOrigin.z.isFinite,
+              rayDirection.x.isFinite, rayDirection.y.isFinite, rayDirection.z.isFinite,
+              directionLength > 0.00001 else {
+            return selectedID
+        }
+        let ray = ViewportRay(origin: rayOrigin, direction: rayDirection / directionLength)
+        let candidates = objects.map { object in
+            PickCandidate(
+                id: object.id,
+                kind: object.kind,
+                modelMatrix: StudioMath.modelMatrix(
+                    position: SIMD3(object.position.x, object.position.y, object.position.z),
+                    rotationDegrees: SIMD3(object.rotation.x, object.rotation.y, object.rotation.z),
+                    scale: SIMD3(object.scale.x, object.scale.y, object.scale.z)
+                )
+            )
+        }
+        let hit = ViewportPicking.closestObject(ray: ray, objects: candidates)
+        applyViewportSelection(hit)
+        return hit
     }
 
     func renameSelected(_ name: String) {
@@ -732,7 +766,7 @@ struct ContentView: View {
                     .allowsHitTesting(false)
             }
             .overlay(alignment: .bottom) {
-                Text("DRAG TO ORBIT  ·  PINCH TO ZOOM")
+                Text("TAP TO SELECT  ·  DRAG TO ORBIT  ·  PINCH TO ZOOM")
                     .font(.system(size: 9, weight: .semibold, design: .monospaced))
                     .tracking(0.8)
                     .foregroundStyle(StudioPalette.textSecondary)

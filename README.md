@@ -68,7 +68,7 @@ The native geometry engine owns mesh geometry truth; the Metal renderer consumes
 
 ## Remaining iOS work
 
-- Vertex/edge/face picking in the Metal viewport and renderer-level selection interaction.
+- Object picking in the Metal viewport: a tap selects the closest primitive by its transformed bounds, and a miss clears the selection. Vertex, edge, and face component picking is still remaining.
 - Deterministic modeling operations and transactional undo inside the native engine.
 - Implement vertex/edge/face selection, transforms, extrusion, inset, bevel, subdivision, and transactional undo/redo.
 - Add Model I/O import/export and USD/USDZ round-trip fixtures.

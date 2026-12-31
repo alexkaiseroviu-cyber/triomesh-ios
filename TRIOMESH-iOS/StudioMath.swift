@@ -103,6 +103,139 @@ enum StudioMath {
     }
 }
 
+/// Projection shared by the Metal viewport and object picking.
+enum ViewportProjection {
+    static let fieldOfViewRadians: Float = 42 * .pi / 180
+    static let nearZ: Float = 0.05
+    static let farZ: Float = 500
+}
+
+struct ViewportRay: Equatable {
+    var origin: SIMD3<Float>
+    var direction: SIMD3<Float>
+}
+
+struct PickCandidate {
+    var id: UUID
+    var kind: PrimitiveKind
+    var modelMatrix: simd_float4x4
+}
+
+/// Object picking against each primitive's local bounds, transformed by its model matrix.
+/// Bounds match the engine generators in `engine/src/engine.cpp`.
+enum ViewportPicking {
+    static func viewportRay(ndcX: Float,
+                            ndcY: Float,
+                            aspect: Float,
+                            eye: SIMD3<Float>,
+                            viewMatrix: simd_float4x4) -> ViewportRay? {
+        guard ndcX.isFinite, ndcY.isFinite, aspect.isFinite, aspect > 0,
+              eye.x.isFinite, eye.y.isFinite, eye.z.isFinite else {
+            return nil
+        }
+        let tanHalf = tan(ViewportProjection.fieldOfViewRadians * 0.5)
+        let rayView = SIMD3<Float>(ndcX * aspect * tanHalf, ndcY * tanHalf, -1)
+        let inverseView = simd_inverse(viewMatrix)
+        let direction = SIMD3<Float>(
+            inverseView.columns.0.x * rayView.x + inverseView.columns.1.x * rayView.y + inverseView.columns.2.x * rayView.z,
+            inverseView.columns.0.y * rayView.x + inverseView.columns.1.y * rayView.y + inverseView.columns.2.y * rayView.z,
+            inverseView.columns.0.z * rayView.x + inverseView.columns.1.z * rayView.y + inverseView.columns.2.z * rayView.z
+        )
+        let length = simd_length(direction)
+        guard length > 0.00001, direction.x.isFinite, direction.y.isFinite, direction.z.isFinite else {
+            return nil
+        }
+        return ViewportRay(origin: eye, direction: direction / length)
+    }
+
+    static func closestObject(ray: ViewportRay, objects: [PickCandidate]) -> UUID? {
+        guard ray.origin.x.isFinite, ray.origin.y.isFinite, ray.origin.z.isFinite,
+              ray.direction.x.isFinite, ray.direction.y.isFinite, ray.direction.z.isFinite,
+              simd_length(ray.direction) > 0.00001 else {
+            return nil
+        }
+        var closest: (id: UUID, distance: Float)?
+        for object in objects {
+            guard let distance = distanceToBounds(ray: ray, kind: object.kind, modelMatrix: object.modelMatrix) else {
+                continue
+            }
+            if closest == nil || distance < closest!.distance {
+                closest = (object.id, distance)
+            }
+        }
+        return closest?.id
+    }
+
+    /// Local AABB of an engine primitive before its model matrix is applied.
+    static func localBounds(for kind: PrimitiveKind) -> (min: SIMD3<Float>, max: SIMD3<Float>) {
+        switch kind {
+        case .box:
+            let half: Float = 0.8
+            return (SIMD3(repeating: -half), SIMD3(repeating: half))
+        case .sphere:
+            let radius: Float = 0.9
+            return (SIMD3(repeating: -radius), SIMD3(repeating: radius))
+        case .cone:
+            let radius: Float = 0.9
+            let halfHeight: Float = 0.9
+            return (SIMD3(-radius, -halfHeight, -radius), SIMD3(radius, halfHeight, radius))
+        }
+    }
+
+    private static func distanceToBounds(ray: ViewportRay, kind: PrimitiveKind, modelMatrix: simd_float4x4) -> Float? {
+        let determinant = simd_determinant(modelMatrix)
+        guard determinant.isFinite, abs(determinant) > 0.0000001 else { return nil }
+        let inverse = simd_inverse(modelMatrix)
+        let localOrigin4 = inverse * SIMD4<Float>(ray.origin.x, ray.origin.y, ray.origin.z, 1)
+        let localDirection4 = inverse * SIMD4<Float>(ray.direction.x, ray.direction.y, ray.direction.z, 0)
+        guard localOrigin4.x.isFinite, localOrigin4.y.isFinite, localOrigin4.z.isFinite,
+              localDirection4.x.isFinite, localDirection4.y.isFinite, localDirection4.z.isFinite else {
+            return nil
+        }
+        let bounds = localBounds(for: kind)
+        return slabDistance(
+            origin: SIMD3(localOrigin4.x, localOrigin4.y, localOrigin4.z),
+            direction: SIMD3(localDirection4.x, localDirection4.y, localDirection4.z),
+            minimum: bounds.min,
+            maximum: bounds.max
+        )
+    }
+
+    /// Ray parameter `t` where `origin + t * direction` first enters the box.
+    /// `direction` stays unnormalized so `t` matches the incoming ray.
+    private static func slabDistance(origin: SIMD3<Float>,
+                                     direction: SIMD3<Float>,
+                                     minimum: SIMD3<Float>,
+                                     maximum: SIMD3<Float>) -> Float? {
+        var tMin: Float = 0
+        var tMax: Float = .greatestFiniteMagnitude
+        let origins = [origin.x, origin.y, origin.z]
+        let directions = [direction.x, direction.y, direction.z]
+        let minima = [minimum.x, minimum.y, minimum.z]
+        let maxima = [maximum.x, maximum.y, maximum.z]
+        for axis in 0..<3 {
+            if abs(directions[axis]) < 0.0000001 {
+                if origins[axis] < minima[axis] || origins[axis] > maxima[axis] {
+                    return nil
+                }
+                continue
+            }
+            var enter = (minima[axis] - origins[axis]) / directions[axis]
+            var exit = (maxima[axis] - origins[axis]) / directions[axis]
+            if enter > exit {
+                swap(&enter, &exit)
+            }
+            tMin = max(tMin, enter)
+            tMax = min(tMax, exit)
+            if tMin > tMax {
+                return nil
+            }
+        }
+        guard tMax >= 0 else { return nil }
+        return tMin >= 0 ? tMin : 0
+    }
+}
+
 /// Thread-safe orbit camera shared between gesture handling on the main thread
 /// and the render loop.
 final class StudioCamera {
