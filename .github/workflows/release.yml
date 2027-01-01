@@ -16,7 +16,8 @@ on:
         type: string
         default: "1"
 
-permissions: write-all
+permissions:
+  contents: read
 
 jobs:
   archive:

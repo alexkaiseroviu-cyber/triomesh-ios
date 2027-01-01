@@ -3,7 +3,7 @@
 **Version:** 1.0.0 (Build 1)  
 **Bundle Identifier:** `com.triomesh.ios`  
 **Deployment Target:** iOS 17.0 / iPadOS 17.0 (Universal: iPhone & iPad)  
-**Last Updated:** December 31, 2026
+**Last Updated:** January 1, 2027 (Phase 3 native geometry engine)
 
 ## Definition of "Finished" (Release-Ready State)
 
@@ -27,6 +27,30 @@ TRIOMESH iOS is considered release-ready when all of the following are implement
    - Real `TRIOMESHUITests` XCUITest UI tests on both **iPhone** and **iPad** simulators with screenshot artifacts.
 6. **Release Distribution Pipeline**:
    - `ExportOptions.plist` template, `.github/workflows/release.yml` archive/TestFlight workflow, and `docs/APP_STORE_METADATA.md`.
+
+## Phase 3 — Native Geometry Engine & Modeling Core (branch: `feat/phase3-native-geometry-engine`)
+
+Implemented on the feature branch (not yet merged to `main`):
+
+- C++ engine owns authoritative editable geometry: persistent meshes with
+  revisions, transactional edits, detailed validation, BVH picking,
+  adjacency face groups, engine sculpting. C ABI v2 preserved additively.
+- Swift workspace routes all modeling operations through the engine;
+  `.triomesh` remains version 1 with byte-compatible snapshots.
+- Native test suite expanded to 4 CTest suites (contract, mesh, geometry,
+  C ABI) — all passing locally on Linux. New `Phase3EngineTests` XCTest
+  suite added (10 tests). Branch CI run 53191828902 is fully green:
+  native engine, iOS build + static analyzer + 39 unit tests, and
+  XCUITest on both iPhone and iPad simulators with screenshot artifacts.
+- CI hardened to least-privilege `contents: read`; Dependabot PR #8
+  (`upload-artifact` v7) merged. PR #6 (`setup-python` v7) remains open
+  and conflicting — rebase after this branch lands.
+- Performance measurements: see `docs/PHASE3_PERFORMANCE.md` (measured
+  numbers only; Swift harness could not run in the ARM64 sandbox).
+
+See `docs/PHASE3_IMPLEMENTATION_REPORT.md` and `docs/PHASE3_AUDIT.md`
+for the full account, including remaining limitations. Branch CI is
+green; PR #9 merges to `main` after a final verification run.
 
 ## What Remains Blocked on Apple Developer Credentials
 

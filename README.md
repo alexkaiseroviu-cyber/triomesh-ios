@@ -34,6 +34,8 @@ Lefthook 2.3.3 and hk 2.4.0 can run the local engine scripts, but they need a se
 
 CI runs the engine tests on Ubuntu and the iOS simulator build and unit tests on macOS.
 
+Phase 3 documentation: [architecture](docs/ARCHITECTURE.md), [project format](docs/PROJECT_FORMAT.md), [audit](docs/PHASE3_AUDIT.md), [performance](docs/PHASE3_PERFORMANCE.md), and the [implementation report](docs/PHASE3_IMPLEMENTATION_REPORT.md).
+
 **Independent native Apple application.** This is a standalone Xcode application project, not an Expo wrapper.
 
 - Language/UI: Swift + SwiftUI.
@@ -76,7 +78,7 @@ A successful simulator build is not physical-device verification or App Store re
 - App registration for the `com.triomesh.project` document type.
 - TRIOMESH dark neutral interface with the approved champagne/titanium identity accents.
 
-The project document follows the repository's v1 envelope: `format`, `version`, `metadata`, and `scene.objects`. The C++17 engine in `engine/` is compiled into the app target and generates every mesh the viewport draws: `triomesh_engine_get_primitive_buffers`/`triomesh_engine_get_mesh_buffers` return validated vertex/index snapshots that Swift copies into Metal buffers (engine-allocated, released through `triomesh_engine_release_mesh_buffers`). Scene objects are mirrored into the engine (`add_primitive`/`remove_object`) so the engine tracks scene geometry lifecycle. Transforms remain part of the project document; editable mesh topology and modeling operations are still future work.
+The project document follows the repository's v1 envelope: `format`, `version`, `metadata`, and `scene.objects` (see `docs/PROJECT_FORMAT.md`; the format version stays 1). Since Phase 3, the C++17 engine in `engine/` **owns the authoritative editable geometry**: persistent per-object meshes with revision counters, transactional extrude/inset/bevel/subdivide/edge-bevel/vertex-move/smooth/inflate/sculpt operations, detailed validation, and BVH-based picking (see `docs/ARCHITECTURE.md`). Swift mirrors scene objects into the engine, routes every modeling operation through it, and pulls committed snapshots back into `StoredMesh` for rendering and persistence; `triomesh_engine_get_primitive_buffers`/`triomesh_engine_get_mesh_buffers` return validated vertex/index snapshots that Swift copies into Metal buffers (engine-allocated, released through `triomesh_engine_release_mesh_buffers`). Transforms remain part of the project document.
 
 ## Apple platform strategy
 
@@ -90,12 +92,11 @@ The native geometry engine owns mesh geometry truth; the Metal renderer consumes
 
 ## Remaining iOS work
 
-- Vertex and edge picking, with an engine-side bevel on the selected edge. Vertex coordinates can be dragged, and Smooth and Inflate run in the C++ engine.
-- Sculpt mode turns a drag into a grab brush. Apple Pencil pressure and tilt change the strength; a finger uses a fixed pressure.
+- Vertex and edge picking with engine-side bevel on the selected edge (Phase 3: BVH triangle picking and adjacency-based face groups in the engine; Swift fallbacks retained).
+- Sculpt mode turns a drag into a grab brush running in the C++ engine. Apple Pencil pressure and tilt shape the strength; a finger uses a fixed pressure.
 - USDZ export, an AR preview on devices with world tracking, a project browser, and a local asset library.
 - App Store signing still needs an Apple Developer team. The app declares camera use for AR and that it uses no non-exempt encryption.
-- Deterministic modeling operations and transactional undo inside the native engine.
-- Implement vertex/edge/face selection, transforms, extrusion, inset, bevel, subdivision, and transactional undo/redo.
+- Deterministic modeling operations and transactional undo inside the native engine: implemented in Phase 3 (see `docs/PHASE3_IMPLEMENTATION_REPORT.md`); remaining work is migrating the retained Swift `MeshEditing` fallback/tests and physical-device verification.
 - Add Model I/O import/export and USD/USDZ round-trip fixtures.
 - Add project browser, recovery, asset management, and robust background/foreground lifecycle handling.
 - Add XCTest and UI automation, performance profiling, accessibility audit, and physical-device testing.
