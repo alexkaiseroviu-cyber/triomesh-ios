@@ -39,18 +39,18 @@ Implemented on the feature branch (not yet merged to `main`):
   `.triomesh` remains version 1 with byte-compatible snapshots.
 - Native test suite expanded to 4 CTest suites (contract, mesh, geometry,
   C ABI) — all passing locally on Linux. New `Phase3EngineTests` XCTest
-  suite added; iOS build/analyze/XCTest/XCUITest results are pending
-  macOS CI on the branch and are **not** claimed here.
+  suite added (10 tests). Branch CI run 53191828902 is fully green:
+  native engine, iOS build + static analyzer + 39 unit tests, and
+  XCUITest on both iPhone and iPad simulators with screenshot artifacts.
 - CI hardened to least-privilege `contents: read`; Dependabot PR #8
   (`upload-artifact` v7) merged. PR #6 (`setup-python` v7) remains open
   and conflicting — rebase after this branch lands.
 - Performance measurements: see `docs/PHASE3_PERFORMANCE.md` (measured
-  numbers only; Swift harness results pending a Swift toolchain/CI).
+  numbers only; Swift harness could not run in the ARM64 sandbox).
 
 See `docs/PHASE3_IMPLEMENTATION_REPORT.md` and `docs/PHASE3_AUDIT.md`
-for the full account, including remaining limitations. Do not merge
-until branch CI (iOS build, analyzer, unit and UI tests on iPhone and
-iPad) is green.
+for the full account, including remaining limitations. Branch CI is
+green; PR #9 merges to `main` after a final verification run.
 
 ## What Remains Blocked on Apple Developer Credentials
 

@@ -2,7 +2,7 @@
 
 **Branch:** `feat/phase3-native-geometry-engine`
 **Base:** `3de9702` (merge PR #7), rebased onto current `main` (`afe73ad`, merge PR #8)
-**Target:** `main` — **not merged**; merge only after branch CI is green.
+**Target:** `main` via PR #9 — branch CI green (run 53191828902); merging after this doc update re-verifies.
 
 ## Summary
 
@@ -16,6 +16,7 @@ renders engine snapshots. C ABI v2 and `.triomesh` v1 are preserved.
 
 | Commit | Stage | Contents |
 |---|---|---|
+| `4cb52df` | fixes | CI fixes: unwrapped engine in edit closures, enum case, `run.sh` +x, Phase3 test StoredMesh assumptions (commit `9bf64d8`) |
 | `9f18967` | 3A–3C | Engine header/impl: persistent meshes, validation, transactions, face/edge/vertex/sculpt ops, face groups, BVH picking; new native geometry tests |
 | `e7085c8` | 3F/3I | Swift wrapper (`EngineError`, reports, persistent APIs), workspace routing through engine, status surface, OBJ validation, `Phase3EngineTests`, perf harness |
 | `0786a12` | 3J | CI least-privilege permissions; `upload-artifact` v7 alignment |
@@ -81,16 +82,17 @@ renders engine snapshots. C ABI v2 and `.triomesh` v1 are preserved.
 | Native build + CTest (Linux) | ✅ 4/4 pass, warnings-as-errors clean |
 | ABI + plist checks, schema JSON | ✅ pass |
 | Swift type-check (Linux) | ⚠️ Not run — Swift toolchain download did not finish in sandbox; `ContentView.swift` also needs Apple SDKs |
-| iOS build / analyze / XCTest / XCUITest | ⏳ Pending branch CI on macOS runners |
-| iPhone/iPad screenshots | ⏳ Only from CI artifacts; none fabricated |
+| iOS build / analyze / XCTest / XCUITest | ✅ Branch CI run 53191828902 green: native engine, iOS build + analyzer + unit tests (39 tests, incl. 10 new Phase3EngineTests), XCUITest iPhone + iPad with screenshot artifacts |
+| iPhone/iPad screenshots | ✅ Produced by CI artifacts on the green run; none fabricated |
 | Physical device | ❌ Not available; not claimed |
+| Swift perf harness (Linux) | ⚠️ Not run: sandbox is ARM64, downloaded Swift 6.0.3 toolchain is x86_64 (`libsqlite3.so.0` arch mismatch). Harness remains runnable on x86_64 Linux/macOS |
 
 ## Outstanding issues
 
-1. Merge blocked until branch CI (iOS build, analyzer, unit + UI tests on
-   iPhone and iPad) is green; fix failures at root cause.
-2. Run `scripts/phase3-perf/run.sh` where Swift is available and append
-   measured numbers to `PHASE3_PERFORMANCE.md`.
+1. Branch CI is green (run 53191828902); merge PR #9 to `main`.
+2. Run `scripts/phase3-perf/run.sh` on x86_64 Linux or macOS and append
+   measured numbers to `PHASE3_PERFORMANCE.md` (could not run in the
+   ARM64 sandbox: x86_64 Swift toolchain binary incompatible).
 3. Rebase/merge Dependabot PR #6 (`setup-python` v7) after this lands.
 4. Deferred follow-ups: `ContentView.swift` file split (3J), removal of
    the Swift `MeshEditing` fallback after test migration, mirror

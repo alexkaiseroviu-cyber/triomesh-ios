@@ -30,8 +30,11 @@ are **not** a substitute for large-mesh benchmarks.
 A Swift harness (`scripts/phase3-perf/main.swift` + `run.sh`) times
 `faceGroup`, BVH picking and extrude on a sphere and on 32/64/128 grids
 through the real Swift wrapper linked against the engine. It was written
-in Phase 3 but could not be executed in the implementation sandbox
-(no Swift toolchain finished downloading; no macOS/Xcode available).
+in Phase 3 but could not be executed in the implementation sandbox: the
+sandbox is ARM64 while the available Swift 6.0.3 Linux toolchain is
+x86_64 (shared-library architecture mismatch), and no macOS/Xcode is
+available there. The harness itself type-checks against the same wrapper
+code that passed full iOS CI builds.
 Run it with:
 
 ```bash

@@ -80,10 +80,10 @@ performance and audit docs added.
 
 ## Remaining limitations (honest list)
 
-1. **iOS verification pending CI.** The Phase 3 work was implemented and
-   native-tested on Linux; XCTest/XCUITest/screenshots can only run on
-   macOS CI. Nothing in this branch claims simulator or device results
-   that CI has not produced.
+1. **iOS verification completed via CI.** Branch CI run 53191828902 is
+   fully green (build, analyzer, 39 unit tests incl. 10 new Phase 3
+   tests, XCUITest iPhone + iPad with screenshot artifacts). Physical
+   device verification remains unavailable and is not claimed.
 2. **Mirror divergence heuristic.** `syncEngineMirror` detects divergence
    by counts + indices + first vertex. A hypothetical mutation touching
    only other vertices' positions would be missed; all real paths
