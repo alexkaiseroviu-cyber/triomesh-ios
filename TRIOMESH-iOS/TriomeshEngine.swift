@@ -446,7 +446,7 @@ final class TriomeshEngine {
         var count: UInt32 = 0
         let status = triomesh_engine_face_group(handle, objectID, UInt32(seedTriangle), &groups, &count)
         guard status == TRIOMESH_STATUS_OK, let groups else {
-            throw EngineError(status == TRIOMESH_STATUS_OK ? .internalError : status)
+            throw EngineError(status)
         }
         defer { triomesh_engine_release_uint32s(groups) }
         return (0..<Int(count)).map { Int(groups[$0]) }

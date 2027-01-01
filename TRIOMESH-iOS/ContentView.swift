@@ -682,14 +682,14 @@ final class WorkspaceScene: ObservableObject {
     /// the outcome. On engine failure nothing changes and no undo entry
     /// is recorded. `registerUndo` is false inside continuous gestures
     /// (the gesture start already captured one snapshot).
-    private func applyEngineEdit(objectIndex: Int, registerUndo: Bool = true, _ operation: (UInt64) throws -> Void) {
+    private func applyEngineEdit(objectIndex: Int, registerUndo: Bool = true, _ operation: (TriomeshEngine, UInt64) throws -> Void) {
         guard let engine, let engineID = engineObjectIDs[objects[objectIndex].id] else {
             statusMessage = EngineError.unavailable.message
             return
         }
         let revisionBefore = engine.meshRevision(objectID: engineID)
         do {
-            try operation(engineID)
+            try operation(engine, engineID)
         } catch let error as EngineError {
             statusMessage = error.message
             return
@@ -1165,7 +1165,7 @@ final class WorkspaceScene: ObservableObject {
         guard !selectedTriangles.isEmpty,
               let index = objects.firstIndex(where: { $0.id == selectedID }) else { return }
         let triangles = selectedTriangles
-        applyEngineEdit(objectIndex: index) { engineID in
+        applyEngineEdit(objectIndex: index) { engine, engineID in
             try engine.extrude(objectID: engineID, triangles: triangles, distance: 0.3)
         }
         if statusMessage == "Operation applied." {
@@ -1177,7 +1177,7 @@ final class WorkspaceScene: ObservableObject {
         guard !selectedTriangles.isEmpty,
               let index = objects.firstIndex(where: { $0.id == selectedID }) else { return }
         let triangles = selectedTriangles
-        applyEngineEdit(objectIndex: index) { engineID in
+        applyEngineEdit(objectIndex: index) { engine, engineID in
             try engine.inset(objectID: engineID, triangles: triangles, amount: 0.3)
         }
         if statusMessage == "Operation applied." {
@@ -1189,7 +1189,7 @@ final class WorkspaceScene: ObservableObject {
         guard !selectedTriangles.isEmpty,
               let index = objects.firstIndex(where: { $0.id == selectedID }) else { return }
         let triangles = selectedTriangles
-        applyEngineEdit(objectIndex: index) { engineID in
+        applyEngineEdit(objectIndex: index) { engine, engineID in
             try engine.bevelFaces(objectID: engineID, triangles: triangles, amount: 0.2)
         }
         if statusMessage == "Operation applied." {
@@ -1199,7 +1199,7 @@ final class WorkspaceScene: ObservableObject {
 
     func subdivideSelection() {
         guard let index = objects.firstIndex(where: { $0.id == selectedID }) else { return }
-        applyEngineEdit(objectIndex: index) { engineID in
+        applyEngineEdit(objectIndex: index) { engine, engineID in
             try engine.subdivide(objectID: engineID)
         }
         if statusMessage == "Operation applied." {
@@ -1211,7 +1211,7 @@ final class WorkspaceScene: ObservableObject {
     func bevelSelectedEdge() {
         guard let edge = selectedEdge,
               let index = objects.firstIndex(where: { $0.id == selectedID }) else { return }
-        applyEngineEdit(objectIndex: index) { engineID in
+        applyEngineEdit(objectIndex: index) { engine, engineID in
             try engine.bevelEdge(objectID: engineID, start: edge.start, end: edge.end, amount: 0.08)
         }
         if statusMessage == "Operation applied." {
@@ -1233,7 +1233,7 @@ final class WorkspaceScene: ObservableObject {
         default: position.z = value
         }
         guard let engine else { return }
-        applyEngineEdit(objectIndex: index, registerUndo: !isContinuousEdit) { engineID in
+        applyEngineEdit(objectIndex: index, registerUndo: !isContinuousEdit) { engine, engineID in
             try engine.moveVertex(objectID: engineID, index: vertex, to: position)
         }
     }
@@ -1253,14 +1253,14 @@ final class WorkspaceScene: ObservableObject {
 
     func smoothSelection() {
         guard let index = objects.firstIndex(where: { $0.id == selectedID }) else { return }
-        applyEngineEdit(objectIndex: index) { engineID in
+        applyEngineEdit(objectIndex: index) { engine, engineID in
             try engine.smooth(objectID: engineID, strength: 1.0)
         }
     }
 
     func inflateSelection() {
         guard let index = objects.firstIndex(where: { $0.id == selectedID }) else { return }
-        applyEngineEdit(objectIndex: index) { engineID in
+        applyEngineEdit(objectIndex: index) { engine, engineID in
             try engine.inflate(objectID: engineID, distance: 0.05)
         }
     }
