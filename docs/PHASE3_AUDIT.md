@@ -69,8 +69,9 @@ checked before allocation; legacy stateless caps unchanged.
 Both workflows granted every scope.
 **Fix:** `contents: read` in `ci.yml` and `release.yml`; Dependabot
 PR #8 (`upload-artifact` v4→v7) merged and aligned. PR #6
-(`setup-python` v5→v7) was conflicting at merge time and is left for
-rebase after this branch lands — not silently dropped.
+(`setup-python` v5→v7) was conflicting after Phase 3 landed; it was
+rebased (keeping checkout v7.0.1 from main), verified green, and
+merged as `45a6d31`.
 
 ### 11. Stale documentation claims
 README stated topology edits were "still future work" while
@@ -95,7 +96,7 @@ performance and audit docs added.
 5. **Snapshot caps tighter than engine caps** (see `PROJECT_FORMAT.md`):
    meshes beyond 300k verts/240k indices can be edited in-engine but
    cannot be persisted in v1 without a format revision.
-6. **Dependabot PR #6** (`setup-python` 7) still open/conflicting.
+6. **Dependabot PR #6** (`setup-python` v7): resolved — rebased onto post-Phase-3 main, CI green (run 53198827158), merged as `45a6d31`.
 7. **File split (3J) deferred.** `ContentView.swift` remains large;
    splitting `WorkspaceScene`/`SceneModels` was judged higher-risk than
    valuable mid-phase and is left as follow-up work.

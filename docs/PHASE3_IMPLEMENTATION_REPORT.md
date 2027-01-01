@@ -67,7 +67,7 @@ renders engine snapshots. C ABI v2 and `.triomesh` v1 are preserved.
 ### CI / security
 - `permissions: write-all` → `contents: read` in `ci.yml` + `release.yml`.
 - Dependabot PR #8 (`upload-artifact` v7) merged to `main` and aligned
-  here. PR #6 (`setup-python` v7) was conflicting; left open for rebase.
+  here. PR #6 (`setup-python` v7) was rebased and merged (`45a6d31`).
 
 ### Docs
 - New: `ARCHITECTURE.md`, `PROJECT_FORMAT.md`, `PHASE3_AUDIT.md`,
@@ -86,6 +86,7 @@ renders engine snapshots. C ABI v2 and `.triomesh` v1 are preserved.
 | iPhone/iPad screenshots | ✅ Produced by CI artifacts on the green run; none fabricated |
 | Physical device | ❌ Not available; not claimed |
 | Swift perf harness (Linux) | ⚠️ Not run: sandbox is ARM64, downloaded Swift 6.0.3 toolchain is x86_64 (`libsqlite3.so.0` arch mismatch). Harness remains runnable on x86_64 Linux/macOS |
+| Dependabot cleanup | ✅ PR #6 merged (`45a6d31`); PR #8 merged earlier (`afe73ad`). Only unrelated PR #1 (run.cloud runners) remains open |
 
 ## Outstanding issues
 
@@ -93,7 +94,7 @@ renders engine snapshots. C ABI v2 and `.triomesh` v1 are preserved.
 2. Run `scripts/phase3-perf/run.sh` on x86_64 Linux or macOS and append
    measured numbers to `PHASE3_PERFORMANCE.md` (could not run in the
    ARM64 sandbox: x86_64 Swift toolchain binary incompatible).
-3. Rebase/merge Dependabot PR #6 (`setup-python` v7) after this lands.
+3. Dependabot PR #6 (`setup-python` v5→v7) merged to `main` as `45a6d31` after rebase (run 53198827158 green, incl. setup-python v7 job).
 4. Deferred follow-ups: `ContentView.swift` file split (3J), removal of
    the Swift `MeshEditing` fallback after test migration, mirror
    divergence heuristic hardening, v1 snapshot-cap vs engine-cap gap.

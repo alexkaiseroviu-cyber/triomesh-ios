@@ -43,8 +43,8 @@ Implemented on the feature branch (not yet merged to `main`):
   native engine, iOS build + static analyzer + 39 unit tests, and
   XCUITest on both iPhone and iPad simulators with screenshot artifacts.
 - CI hardened to least-privilege `contents: read`; Dependabot PR #8
-  (`upload-artifact` v7) merged. PR #6 (`setup-python` v7) remains open
-  and conflicting — rebase after this branch lands.
+  (`upload-artifact` v7) merged (`afe73ad`) and PR #6
+  (`setup-python` v7) merged (`45a6d31`) after rebase + green CI.
 - Performance measurements: see `docs/PHASE3_PERFORMANCE.md` (measured
   numbers only; Swift harness could not run in the ARM64 sandbox).
 
