@@ -146,7 +146,9 @@ final class Phase3EngineTests: XCTestCase {
     func testWorkspaceFailedBevelWithoutEdgeLeavesMeshUnchanged() throws {
         let workspace = try makeWorkspace()
         try XCTSkipUnless(workspace.isEngineReady, "Native engine unavailable in this environment.")
-        workspace.addPrimitive(.box)
+        // Primitives have no stored snapshot until first edited; use an
+        // imported mesh so StoredMesh identity is directly observable.
+        try workspace.importOBJ(quadOBJ())
         let original = try XCTUnwrap(workspace.objects.last?.mesh)
         XCTAssertNil(workspace.selectedEdge)
         workspace.bevelSelectedEdge()
@@ -156,7 +158,7 @@ final class Phase3EngineTests: XCTestCase {
     func testSculptGestureIsOneUndoEntryAndChangesGeometry() throws {
         let workspace = try makeWorkspace()
         try XCTSkipUnless(workspace.isEngineReady, "Native engine unavailable in this environment.")
-        workspace.addPrimitive(.sphere)
+        try workspace.importOBJ(quadOBJ())
         workspace.setSelectionTarget(.object)
         let original = try XCTUnwrap(workspace.objects.last?.mesh)
 
