@@ -576,6 +576,8 @@ final class WorkspaceScene: ObservableObject {
     @Published private(set) var selectedVertex: Int?
     @Published private(set) var selectedEdge: MeshEdge?
     @Published private(set) var sculptEnabled = false
+    /// Contextual feedback for the last modeling operation (success/failure).
+    @Published private(set) var statusMessage: String?
 
     private let engine = TriomeshEngine()
     private var engineObjectIDs: [UUID: UInt64] = [:]
@@ -651,11 +653,66 @@ final class WorkspaceScene: ObservableObject {
             engine.removeObject(engineID)
             engineObjectIDs.removeValue(forKey: id)
         }
-        for object in objects where engineObjectIDs[object.id] == nil {
-            if let engineID = engine.addPrimitive(enginePrimitive(for: object.kind), name: object.name) {
+        for object in objects {
+            if let engineID = engineObjectIDs[object.id] {
+                // Phase 3: the engine owns editable geometry. Push the
+                // stored snapshot only when it diverged (import/undo/redo);
+                // engine-side edits are pulled back by applyEngineEdit.
+                if let stored = object.mesh, let mesh = stored.engineMesh(),
+                   let current = engine.meshBuffers(objectID: engineID),
+                   (current.vertices.count != mesh.vertices.count
+                    || current.indices.count != mesh.indices.count
+                    || current.vertices.first?.x != mesh.vertices.first?.x
+                    || current.indices != mesh.indices) {
+                    try? engine.setMesh(objectID: engineID, mesh: mesh)
+                }
+                continue
+            }
+            if let stored = object.mesh, let mesh = stored.engineMesh(),
+               let engineID = try? engine.createMeshObject(name: object.name, mesh: mesh) {
+                engineObjectIDs[object.id] = engineID
+            } else if let engineID = engine.addPrimitive(enginePrimitive(for: object.kind), name: object.name) {
                 engineObjectIDs[object.id] = engineID
             }
         }
+    }
+
+    /// Phase 3 transaction commit path: run an engine operation, pull the
+    /// validated snapshot back into the stored project mesh, and report
+    /// the outcome. On engine failure nothing changes and no undo entry
+    /// is recorded. `registerUndo` is false inside continuous gestures
+    /// (the gesture start already captured one snapshot).
+    private func applyEngineEdit(objectIndex: Int, registerUndo: Bool = true, _ operation: (UInt64) throws -> Void) {
+        guard let engine, let engineID = engineObjectIDs[objects[objectIndex].id] else {
+            statusMessage = EngineError.unavailable.message
+            return
+        }
+        let revisionBefore = engine.meshRevision(objectID: engineID)
+        do {
+            try operation(engineID)
+        } catch let error as EngineError {
+            statusMessage = error.message
+            return
+        } catch {
+            statusMessage = EngineError.internalError.message
+            return
+        }
+        // Defensive: a successful call must have committed (revision bump).
+        // Check before touching Swift state or undo history.
+        if let revisionBefore, let revisionAfter = engine.meshRevision(objectID: engineID), revisionAfter == revisionBefore {
+            statusMessage = EngineError.transactionConflict.message
+            return
+        }
+        guard let edited = engine.meshBuffers(objectID: engineID) else {
+            statusMessage = EngineError.internalError.message
+            return
+        }
+        if registerUndo {
+            registerUndoSnapshot()
+        }
+        objects[objectIndex].mesh = StoredMesh(edited)
+        statusMessage = "Operation applied."
+        refreshScene()
     }
 
     private func resetEngineMirror() {
@@ -811,8 +868,31 @@ final class WorkspaceScene: ObservableObject {
             var closestVertex: (id: UUID, index: Int, distance: Float)?
             var closestEdge: (id: UUID, edge: MeshEdge, distance: Float)?
             for object in objects {
-                guard let mesh = meshData(for: object) else { continue }
                 let model = modelMatrix(for: object)
+                guard let determinant = simd_determinant(model).isFinite ? simd_determinant(model) : nil,
+                      abs(determinant) > 0.0000001 else { continue }
+                let inverse = simd_inverse(model)
+                let localOrigin4 = inverse * SIMD4<Float>(ray.origin, 1)
+                let localDirection4 = inverse * SIMD4<Float>(ray.direction, 0)
+                let localOrigin = SIMD3<Float>(localOrigin4.x, localOrigin4.y, localOrigin4.z)
+                let localDirection = SIMD3<Float>(localDirection4.x, localDirection4.y, localDirection4.z)
+                guard localOrigin.x.isFinite, localDirection.x.isFinite else { continue }
+                if let engineID = engineObjectIDs[object.id], let engine {
+                    if selectionTarget == .vertex,
+                       let hit = engine.pickVertex(objectID: engineID, origin: localOrigin, direction: localDirection, maxRadialDistance: 0.35) {
+                        if closestVertex == nil || hit.distance < closestVertex!.distance {
+                            closestVertex = (object.id, hit.index, hit.distance)
+                        }
+                    }
+                    if selectionTarget == .edge,
+                       let hit = engine.pickEdge(objectID: engineID, origin: localOrigin, direction: localDirection, maxRadialDistance: 0.35) {
+                        if closestEdge == nil || hit.distance < closestEdge!.distance {
+                            closestEdge = (object.id, MeshEdge(start: hit.start, end: hit.end), hit.distance)
+                        }
+                    }
+                    continue
+                }
+                guard let mesh = meshData(for: object) else { continue }
                 if selectionTarget == .vertex, let hit = MeshEditing.closestVertex(mesh: mesh, model: model, ray: ray) {
                     if closestVertex == nil || hit.distance < closestVertex!.distance {
                         closestVertex = (object.id, hit.index, hit.distance)
@@ -846,8 +926,27 @@ final class WorkspaceScene: ObservableObject {
         if selectionTarget == .face {
             var closest: (id: UUID, triangles: [Int], distance: Float)?
             for object in objects {
+                let model = modelMatrix(for: object)
+                if let engineID = engineObjectIDs[object.id], let engine {
+                    let determinant = simd_determinant(model)
+                    guard determinant.isFinite, abs(determinant) > 0.0000001 else { continue }
+                    let inverse = simd_inverse(model)
+                    let localOrigin4 = inverse * SIMD4<Float>(ray.origin, 1)
+                    let localDirection4 = inverse * SIMD4<Float>(ray.direction, 0)
+                    let localOrigin = SIMD3<Float>(localOrigin4.x, localOrigin4.y, localOrigin4.z)
+                    let localDirection = SIMD3<Float>(localDirection4.x, localDirection4.y, localDirection4.z)
+                    guard localOrigin.x.isFinite, localDirection.x.isFinite,
+                          let hit = engine.pickTriangle(objectID: engineID, origin: localOrigin, direction: localDirection) else {
+                        continue
+                    }
+                    if closest == nil || hit.distance < closest!.distance {
+                        let group = (try? engine.faceGroup(objectID: engineID, seedTriangle: hit.triangle)) ?? [hit.triangle]
+                        closest = (object.id, group, hit.distance)
+                    }
+                    continue
+                }
                 guard let mesh = meshData(for: object),
-                      let hit = MeshEditing.closestTriangle(mesh: mesh, model: modelMatrix(for: object), ray: ray) else {
+                      let hit = MeshEditing.closestTriangle(mesh: mesh, model: model, ray: ray) else {
                     continue
                 }
                 if closest == nil || hit.distance < closest!.distance {
@@ -865,6 +964,36 @@ final class WorkspaceScene: ObservableObject {
             clearComponents()
             refreshScene()
             return nil
+        }
+        // Phase 3: object picking tests the actual mesh triangles (BVH in
+        // the engine) instead of primitive bounds, so imported/edited
+        // geometry picks where it renders. Bounds remain as a fallback
+        // when the engine has no mesh for an object.
+        var closestMeshHit: (id: UUID, distance: Float)?
+        if let engine {
+            for object in objects {
+                guard let engineID = engineObjectIDs[object.id] else { continue }
+                let model = modelMatrix(for: object)
+                let determinant = simd_determinant(model)
+                guard determinant.isFinite, abs(determinant) > 0.0000001 else { continue }
+                let inverse = simd_inverse(model)
+                let localOrigin4 = inverse * SIMD4<Float>(ray.origin, 1)
+                let localDirection4 = inverse * SIMD4<Float>(ray.direction, 0)
+                let localOrigin = SIMD3<Float>(localOrigin4.x, localOrigin4.y, localOrigin4.z)
+                let localDirection = SIMD3<Float>(localDirection4.x, localDirection4.y, localDirection4.z)
+                guard localOrigin.x.isFinite, localDirection.x.isFinite,
+                      let hit = engine.pickTriangle(objectID: engineID, origin: localOrigin, direction: localDirection) else {
+                    continue
+                }
+                if closestMeshHit == nil || hit.distance < closestMeshHit!.distance {
+                    closestMeshHit = (object.id, hit.distance)
+                }
+            }
+        }
+        if let closestMeshHit {
+            clearComponents()
+            applyViewportSelection(closestMeshHit.id)
+            return closestMeshHit.id
         }
         let candidates = objects.map { object in
             PickCandidate(
@@ -1033,43 +1162,62 @@ final class WorkspaceScene: ObservableObject {
     }
 
     func extrudeSelection() {
-        editSelectedFace { mesh, triangles in
-            MeshEditing.extrude(mesh, triangles: triangles, distance: 0.3)
+        guard !selectedTriangles.isEmpty,
+              let index = objects.firstIndex(where: { $0.id == selectedID }) else { return }
+        let triangles = selectedTriangles
+        applyEngineEdit(objectIndex: index) { engineID in
+            try engine.extrude(objectID: engineID, triangles: triangles, distance: 0.3)
+        }
+        if statusMessage == "Operation applied." {
+            selectedTriangles = triangles
         }
     }
 
     func insetSelection() {
-        editSelectedFace { mesh, triangles in
-            MeshEditing.inset(mesh, triangles: triangles, amount: 0.3)
+        guard !selectedTriangles.isEmpty,
+              let index = objects.firstIndex(where: { $0.id == selectedID }) else { return }
+        let triangles = selectedTriangles
+        applyEngineEdit(objectIndex: index) { engineID in
+            try engine.inset(objectID: engineID, triangles: triangles, amount: 0.3)
+        }
+        if statusMessage == "Operation applied." {
+            selectedTriangles = triangles
         }
     }
 
     func bevelSelection() {
-        editSelectedFace { mesh, triangles in
-            MeshEditing.bevel(mesh, triangles: triangles, amount: 0.2)
+        guard !selectedTriangles.isEmpty,
+              let index = objects.firstIndex(where: { $0.id == selectedID }) else { return }
+        let triangles = selectedTriangles
+        applyEngineEdit(objectIndex: index) { engineID in
+            try engine.bevelFaces(objectID: engineID, triangles: triangles, amount: 0.2)
+        }
+        if statusMessage == "Operation applied." {
+            selectedTriangles = triangles
         }
     }
 
     func subdivideSelection() {
-        guard let index = objects.firstIndex(where: { $0.id == selectedID }),
-              let mesh = meshData(for: objects[index]),
-              let subdivided = MeshEditing.subdivide(mesh) else { return }
-        registerUndoSnapshot()
-        objects[index].mesh = StoredMesh(subdivided)
-        clearComponents()
-        refreshScene()
+        guard let index = objects.firstIndex(where: { $0.id == selectedID }) else { return }
+        applyEngineEdit(objectIndex: index) { engineID in
+            try engine.subdivide(objectID: engineID)
+        }
+        if statusMessage == "Operation applied." {
+            clearComponents()
+            refreshScene()
+        }
     }
 
     func bevelSelectedEdge() {
-        guard let engine,
-              let edge = selectedEdge,
-              let index = objects.firstIndex(where: { $0.id == selectedID }),
-              let mesh = meshData(for: objects[index]),
-              let edited = engine.bevelEdge(mesh, start: edge.start, end: edge.end, amount: 0.08) else { return }
-        registerUndoSnapshot()
-        objects[index].mesh = StoredMesh(edited)
-        clearComponents()
-        refreshScene()
+        guard let edge = selectedEdge,
+              let index = objects.firstIndex(where: { $0.id == selectedID }) else { return }
+        applyEngineEdit(objectIndex: index) { engineID in
+            try engine.bevelEdge(objectID: engineID, start: edge.start, end: edge.end, amount: 0.08)
+        }
+        if statusMessage == "Operation applied." {
+            clearComponents()
+            refreshScene()
+        }
     }
 
     func moveSelectedVertex(axis: Int, value: Float) {
@@ -1084,9 +1232,10 @@ final class WorkspaceScene: ObservableObject {
         case 1: position.y = value
         default: position.z = value
         }
-        guard let engine, let edited = engine.moveVertex(mesh, index: vertex, to: position) else { return }
-        objects[index].mesh = StoredMesh(edited)
-        refreshScene()
+        guard let engine else { return }
+        applyEngineEdit(objectIndex: index, registerUndo: !isContinuousEdit) { engineID in
+            try engine.moveVertex(objectID: engineID, index: vertex, to: position)
+        }
     }
 
     func selectedVertexValue(_ axis: Int) -> Float {
@@ -1103,23 +1252,17 @@ final class WorkspaceScene: ObservableObject {
     }
 
     func smoothSelection() {
-        guard let engine,
-              let index = objects.firstIndex(where: { $0.id == selectedID }),
-              let mesh = meshData(for: objects[index]),
-              let edited = engine.smooth(mesh) else { return }
-        registerUndoSnapshot()
-        objects[index].mesh = StoredMesh(edited)
-        refreshScene()
+        guard let index = objects.firstIndex(where: { $0.id == selectedID }) else { return }
+        applyEngineEdit(objectIndex: index) { engineID in
+            try engine.smooth(objectID: engineID, strength: 1.0)
+        }
     }
 
     func inflateSelection() {
-        guard let engine,
-              let index = objects.firstIndex(where: { $0.id == selectedID }),
-              let mesh = meshData(for: objects[index]),
-              let edited = engine.inflate(mesh, distance: 0.05) else { return }
-        registerUndoSnapshot()
-        objects[index].mesh = StoredMesh(edited)
-        refreshScene()
+        guard let index = objects.firstIndex(where: { $0.id == selectedID }) else { return }
+        applyEngineEdit(objectIndex: index) { engineID in
+            try engine.inflate(objectID: engineID, distance: 0.05)
+        }
     }
 
     func sculptStroke(rayOrigin: SIMD3<Float>, rayDirection: SIMD3<Float>, dx: Float, dy: Float, pressure: Float, altitude: Float) {
@@ -1139,19 +1282,30 @@ final class WorkspaceScene: ObservableObject {
         let localDelta = SIMD3<Float>(localDelta4.x, localDelta4.y, localDelta4.z)
         let center = mesh.vertices[hit.index]
         let centerPoint = SIMD3<Float>(center.x, center.y, center.z)
-        var vertices = mesh.vertices
-        let radius: Float = 0.35
-        for vertexIndex in vertices.indices {
-            let point = SIMD3<Float>(vertices[vertexIndex].x, vertices[vertexIndex].y, vertices[vertexIndex].z)
-            let distance = simd_length(point - centerPoint)
-            guard distance < radius else { continue }
-            let falloff = 1 - distance / radius
-            vertices[vertexIndex].x += localDelta.x * falloff
-            vertices[vertexIndex].y += localDelta.y * falloff
-            vertices[vertexIndex].z += localDelta.z * falloff
+        // Phase 3: brush deformation runs in the engine with smoothstep
+        // falloff, pressure/altitude-shaped strength, normal
+        // recalculation and validation. One undo entry per gesture is
+        // guaranteed by beginContinuousEdit/endContinuousEdit.
+        let pressureFactor = min(max(pressure, 0.15), 1.0)
+        let altitudeFactor = min(max(altitude, 0.0), Float.pi) / Float.pi
+        let strength = pressureFactor * (0.55 + 0.45 * altitudeFactor) * 2.0
+        guard let engine, let engineID = engineObjectIDs[objects[index].id] else { return }
+        do {
+            try engine.sculpt(
+                objectID: engineID,
+                center: centerPoint,
+                delta: localDelta,
+                radius: 0.35,
+                strength: strength
+            )
+            guard let edited = engine.meshBuffers(objectID: engineID) else { return }
+            objects[index].mesh = StoredMesh(edited)
+            refreshScene()
+        } catch let error as EngineError {
+            statusMessage = error.message
+        } catch {
+            statusMessage = EngineError.internalError.message
         }
-        objects[index].mesh = StoredMesh(EngineMeshData(vertices: vertices, indices: mesh.indices))
-        refreshScene()
     }
 
     func objectDocument() -> String? {
@@ -1171,6 +1325,11 @@ final class WorkspaceScene: ObservableObject {
     func importOBJ(_ text: String) throws {
         guard let mesh = MeshEditing.parseOBJ(text), StoredMesh(mesh).isValid else {
             throw ProjectError.invalidScene
+        }
+        // Phase 3: imported geometry must pass engine validation before it
+        // is accepted into the workspace.
+        if let engine {
+            _ = try engine.validate(mesh: mesh)
         }
         registerUndoSnapshot()
         let object = SceneObject(
@@ -1288,16 +1447,6 @@ final class WorkspaceScene: ObservableObject {
             .appendingPathComponent("Assets", isDirectory: true)
     }
 
-    private func editSelectedFace(_ operation: (EngineMeshData, [Int]) -> MeshEditResult?) {
-        guard !selectedTriangles.isEmpty,
-              let index = objects.firstIndex(where: { $0.id == selectedID }),
-              let mesh = meshData(for: objects[index]),
-              let edited = operation(mesh, selectedTriangles) else { return }
-        registerUndoSnapshot()
-        objects[index].mesh = StoredMesh(edited.mesh)
-        selectedTriangles = edited.faceTriangles
-        refreshScene()
-    }
 
     func beginContinuousEdit() {
         guard !isContinuousEdit else { return }
@@ -1700,6 +1849,20 @@ struct ContentView: View {
                     .foregroundStyle(StudioPalette.textSecondary)
                     .padding(12)
                     .allowsHitTesting(false)
+            }
+            .overlay(alignment: .topTrailing) {
+                if let status = workspace.statusMessage {
+                    Text(status.uppercased())
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .tracking(0.8)
+                        .foregroundStyle(StudioPalette.textPrimary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(StudioPalette.panel, in: RoundedRectangle(cornerRadius: 6))
+                        .padding(12)
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("triomesh.status")
+                }
             }
             .overlay(alignment: .bottom) {
                 Text("TAP TO SELECT  ·  DRAG TO ORBIT  ·  PINCH TO ZOOM")
